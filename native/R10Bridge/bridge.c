@@ -122,6 +122,10 @@ static LONG featureCommand(const char *name) {
         equal(name,"food_redraw") ? 6 : equal(name,"auto_redistribute") ? 7 : equal(name,"hp_guard") ? 1 : 0;
 }
 static int battleSelection(const State *s) { return s->battleReady && GetTickCount()-s->battleTick<=250; }
+static int battleAction(LONG kind) { return kind==3 || kind==4; }
+static int staleBattleAction(const Command *c) {
+    return battleAction(c->kind) && (!state.battleReady || c->context!=state.battleContext);
+}
 static void resetBattleSelection(void) {
     state.battleReady=0;
     state.battleAp=state.battleApMax=-1;
@@ -257,7 +261,7 @@ static void respond(const char *input, char *out) {
         if (cardRequest && (!state.cardReady || r.context!=state.cardContext)) { LeaveCriticalSection(&gate); errorResponse(out,"card_context_changed"); return; }
         if ((kind==8 || (kind==9 && r.enabled)) && !state.dataReady) { LeaveCriticalSection(&gate); errorResponse(out,"data_not_ready"); return; }
         if (kind==8 && r.argument<=3 && state.resourcesFull) { LeaveCriticalSection(&gate); errorResponse(out,"resources_full_enabled"); return; }
-        if (kind>=3 && kind<=4 && !battleSelection(&state)) { LeaveCriticalSection(&gate); errorResponse(out,"battle_controls_unavailable"); return; }
+        if (battleAction(kind) && !battleSelection(&state)) { LeaveCriticalSection(&gate); errorResponse(out,"battle_controls_unavailable"); return; }
         if (hpRequest && (state.battleVmContext<0 || !battleSelection(&state) || r.context!=state.battleContext)) {
             LeaveCriticalSection(&gate); errorResponse(out,"battle_context_changed"); return;
         }
@@ -267,7 +271,7 @@ static void respond(const char *input, char *out) {
         Command *c = &state.commands[id % HISTORY];
         c->id=id; c->generation=r.generation; c->enabled=r.enabled; c->state=1;
         c->kind=kind; c->argument=r.argument; c->argument2=r.argument2; c->submitted=GetTickCount();
-        c->context=r.context;
+        c->context=battleAction(kind) ? state.battleContext : r.context;
         if (cardRequest) {
             CardResult *result=&cardResults[id % HISTORY];
             result->count=0; result->total=0; result->partStart=0; result->star=-1; result->exp=0;
@@ -299,6 +303,7 @@ static void respond(const char *input, char *out) {
     p=field(p,",\"loadGeneration\":",snapshot.generation); p=field(p,",\"phase\":",snapshot.phase);
     p=field(p,",\"scriptVersion\":",snapshot.scriptVersion); p=field(p,",\"capabilities\":",snapshot.capabilities);
     int selection=battleSelection(&snapshot), ordinary=snapshot.battleVmContext>=0 && snapshot.phase==1;
+    p=put(p,snapshot.scriptVersion==1 && (snapshot.capabilities & 16) ? ",\"battleActionsAvailable\":true" : ",\"battleActionsAvailable\":false");
     p=put(p,selection ? ",\"battleReady\":true" : ",\"battleReady\":false");
     p=put(p,ordinary ? ",\"ordinaryBattle\":true" : ",\"ordinaryBattle\":false");
     p=field(p,",\"battleContext\":",ordinary && selection ? snapshot.battleContext : 0);
@@ -447,6 +452,7 @@ int __cdecl Tick(int marker,int a,int b) {
             if (c->enabled) state.battleRules|=bit; else state.battleRules&=~bit;
             state.battleRefresh=1; c->state=2;
         }
+        else if (staleBattleAction(c)) c->state=3;
         else if (c->kind==BATTLE_HP && c->state==1 &&
             (state.battleVmContext<0 || !state.battleReady || c->context!=state.battleContext)) c->state=3;
         if (c->state!=1 && c->state!=EXECUTING) { state.lastCommandState=c->state; state.pendingId=0; }
@@ -471,7 +477,10 @@ int __cdecl Control(int op,int a,int b) {
         }
     }
     else if (c && c->state==1 && c->generation==state.generation && state.phase==1 && c->kind>=2 && c->kind<=4) {
-        if (op==0) result=c->kind;
+        if (staleBattleAction(c)) {
+            c->state=3; state.lastCommandState=c->state; state.pendingId=0;
+        }
+        else if (op==0) result=c->kind;
         else if (op==1) result=c->argument;
         else if (op==2) result=c->argument2;
         else if (op==3) {

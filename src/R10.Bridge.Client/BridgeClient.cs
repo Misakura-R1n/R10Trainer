@@ -42,6 +42,7 @@ public sealed class BridgeClient : IBridgeClient
             NullableNonnegativeInteger(response, "loadKind"), NullableInteger(response, "loadSlot"),
             NullableNonnegativeInteger(response, "lastCompletedGeneration"), NullableNonnegativeInteger(response, "lastLoadOutcome"))
         { ResourcesFull = response.TryGetProperty("resourcesFull", out var full) && full.ValueKind == JsonValueKind.True, DataReady = response.TryGetProperty("dataReady", out var data) && data.ValueKind == JsonValueKind.True, Food=NullableInteger(response,"food"), Medal=NullableInteger(response,"medal"), Friendship=NullableInteger(response,"friendship"), Unit=NullableInteger(response,"unit"), FoodRedraw = response.TryGetProperty("foodRedraw", out var redraw) && redraw.ValueKind == JsonValueKind.True, AutoRedistribute = response.TryGetProperty("autoRedistribute", out var redistribute) && redistribute.ValueKind == JsonValueKind.True, NoDuplicateCards = response.TryGetProperty("noDuplicateCards", out var cards) && cards.ValueKind == JsonValueKind.True, FilteredCards = NullableInteger(response,"filteredCards"), FallbackCards = NullableInteger(response,"fallbackCards"), Session = Session, BattleReady = response.TryGetProperty("battleReady", out var ready) && ready.ValueKind == JsonValueKind.True,
+            BattleActionsAvailable = response.TryGetProperty("battleActionsAvailable", out _) && Boolean(response, "battleActionsAvailable"),
             CardContext = response.TryGetProperty("cardContext", out _) ? BoundedInteger(response, "cardContext", int.MaxValue) : 0,
             CardBatchReadAvailable = response.TryGetProperty("cardBatchReadAvailable", out _) && Boolean(response, "cardBatchReadAvailable"),
             ItemStarAvailable = response.TryGetProperty("itemStarAvailable", out _) && Boolean(response, "itemStarAvailable"),
@@ -90,6 +91,12 @@ public sealed class BridgeClient : IBridgeClient
             (action == 3 && (argument != 0 || argument2 != 0)) ||
             (action == 4 && (argument is < 0 or > 6 || argument2 is < 0 or > 1)))
             throw new BridgeException("invalid_action", "Invalid semantic action arguments.");
+        if (action is 3 or 4)
+        {
+            var state = await GetStateAsync(cancellationToken).ConfigureAwait(false);
+            if (!state.ControlsAvailable || !state.BattleActionsAvailable)
+                throw new BridgeException("battle_controls_unavailable", "Update the controls component to use selection-bound battle actions.");
+        }
         var response = await ExchangeAsync(new { op = "action", action, argument, argument2, generation }, true, cancellationToken).ConfigureAwait(false);
         try { return ParseCommand(response); }
         catch (BridgeException error) { throw new BridgeException(error.Code, error.Message, true, error); }

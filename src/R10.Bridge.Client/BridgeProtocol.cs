@@ -29,6 +29,7 @@ public sealed record BridgeState(int Pid, long GameThreadId, long Heartbeat, lon
 {
     public string? Session { get; init; }
     public bool BattleReady { get; init; }
+    public bool BattleActionsAvailable { get; init; }
     public const int BattleCapability = 1024;
     public bool BattleFeaturesAvailable => (Capabilities.GetValueOrDefault() & BattleCapability) != 0;
     public bool OrdinaryBattle { get; init; }

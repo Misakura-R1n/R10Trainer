@@ -39,7 +39,7 @@
 | 资源 | 食券／金块、勋章、友情次数、资源全满、宝箱发现率、宝箱卡牌可获取＋1、随机掉落去重 |
 | 成长与辅助 | 部队等级、批量角色★、食券重抽、自动战斗重配 |
 
-- 数值用 Enter 或 **应用** 提交。锁定保持当前值，四国兵力分别锁定。装有组件时，读档或切换游戏会话会解除旧锁，组件失联时暂停锁定。未装组件时请在读档前解除锁定。结算阶段可能暂停死亡率写入。
+- 数值用 Enter 或 **应用** 提交。锁定保持当前值，四国兵力分别锁定。装有组件时，首次连接和组件失联后都要等组件就绪才能写入外部数值。读档或切换会话会清除旧输入并解除旧锁。未装组件时请在读档前解除锁定。结算阶段可能暂停死亡率写入。
 - **资源全满**将食券／金块和友情补到 3，将不足 2 的勋章补到 2。正常获得第三枚时，由游戏结算部队等级提升。单改这三项前先关闭该开关。修改器核对 AIN 后才允许开启。旧组件已开启时仍可关闭，勋章已到 3 时也可手动改为 2 或更低。安装 v0.9.7 配套组件可使用补充规则和资源栏同步。
 - **批量角色★**可将已创建角色设为 10、40、80 或 200★，清空当前经验并重算下一级经验。可降级，可能影响继承，超出游戏上限时整次拒绝。
 - **宝箱发现率 +100%**需要新版游戏组件。在计算战斗奖励时，将本次使用的队伍发现加成设为 100%，不改写队伍的自然加成；关闭后下次计算恢复使用自然值。游戏原有奖励条件仍然生效，不能保证每次都有宝箱。
@@ -152,9 +152,9 @@ codex mcp add r10-bridge -- "$PWD\artifacts\R10Developer-controls\mcp\R10.Mcp.ex
 | `get_command_result` | 用原始 `session` 与命令 `id` 查询结果。 |
 | `input` | 向选定窗口发送有界键鼠输入。鼠标坐标以 1920×1080 游戏画布为基准。 |
 | `load_save` | 载入已有 `LocalSaveNN.asd`，`slot` 使用内部编号。读档会替换未保存进度。 |
-| `end_turn`、`use_skill` | 调用游戏原有战斗操作。屏幕从左到右的 `party_index` 为 5、3、1、0、2、4、6，上下技能分别为 0、1。 |
+| `end_turn`、`use_skill` | 调用游戏原有战斗操作。排队后更换目标或离开本次行动选择会使指令失效。屏幕从左到右的 `party_index` 为 5、3、1、0、2、4、6，上下技能分别为 0、1。 |
 
-先读 `get_state`，使用当前的 `session` 和 `loadGeneration` 提交写操作。语义操作需要 `controlsAvailable`，战斗操作还需 `battleReady`。`queued` 表示排队，`applied` 表示游戏线程已处理命令。读档完成以 `lastCompletedGeneration` 等于新 `loadGeneration` 且 `lastLoadOutcome` 为 1 为准。回复丢失时用原会话和命令 ID 查询。参数定义见 [McpServer.cs](src/R10.Mcp/McpServer.cs)。
+先读 `get_state`，使用当前的 `session` 和 `loadGeneration` 提交写操作。语义操作需要 `controlsAvailable`，战斗操作还需 `battleActionsAvailable` 和 `battleReady`。旧组件未报告 `battleActionsAvailable` 时，请更新开发用组件并重启游戏。`queued` 表示排队，`applied` 表示游戏线程已处理命令。读档完成以 `lastCompletedGeneration` 等于新 `loadGeneration` 且 `lastLoadOutcome` 为 1 为准。回复丢失时用原会话和命令 ID 查询。参数定义见 [McpServer.cs](src/R10.Mcp/McpServer.cs)。
 
 ### 架构与扩展
 

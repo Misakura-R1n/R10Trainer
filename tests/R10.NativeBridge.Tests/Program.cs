@@ -54,7 +54,9 @@ internal static class Program
         tick(1,16,16);
         string Action(int action,int arg=0,int arg2=0,int gen=2) => $"{{\"op\":\"action\",\"action\":{action},\"argument\":{arg},\"argument2\":{arg2},\"generation\":{gen}}}";
         Check(Request(Action(2,5005)).GetProperty("error").GetString()=="script_hook_unavailable", "old script rejects semantic commands");
+        Check(!Request("{\"op\":\"get_state\"}").GetProperty("battleActionsAvailable").GetBoolean(), "script without controls cannot advertise battle actions");
         tick(0,1,31); tick(1,16,16);
+        Check(Request("{\"op\":\"get_state\"}").GetProperty("battleActionsAvailable").GetBoolean(), "paired controls advertise selection-bound actions");
         Check(Request(Action(3)).GetProperty("error").GetString()=="battle_controls_unavailable", "no battle cannot end a turn");
         tick(20,123,1); control(5,1,0);
         Check(control(4,123,0)==1 && control(4,124,0)==0, "selector identity guards control availability");
@@ -65,7 +67,27 @@ internal static class Program
         Check(Request(Action(2,5005)).GetProperty("error").GetString()=="command_pending", "one pending action prevents overlapping submission");
         control(3,0,0);
         Check(Request($"{{\"op\":\"get_command_result\",\"id\":{skill}}}").GetProperty("state").GetString()=="rejected", "unusable skill can be rejected by script");
-        var load=Request(Action(2,5005)).GetProperty("id").GetInt32(); control(3,1,0); tick(2,1,5005);
+        foreach (int kind in new[] { 3, 4 })
+        {
+            tick(20,123,1); control(5,1,10);
+            string action = kind == 3 ? Action(3) : Action(4,3,1);
+            int staleAction = Request(action).GetProperty("id").GetInt32();
+            if (kind == 3) control(5,1,11); // Target replaced before the dispatcher, with no intervening frame.
+            else { control(5,0,0); control(5,1,10); tick(1,16,16); } // New selection, same target and generation.
+            Check(control(0,0,0) == 0 && control(1,0,0) == 0, $"battle action {kind} cannot dispatch in a new selection");
+            control(3,1,0);
+            Check(Request(JsonSerializer.Serialize(new { op="get_command_result", id=staleAction })).GetProperty("state").GetString()=="rejected",
+                $"obsolete battle action {kind} stays rejected");
+            int fresh = Request(action).GetProperty("id").GetInt32();
+            Check(control(0,0,0) == kind, $"fresh battle action {kind} still dispatches");
+            control(3,1,0);
+            Check(Request(JsonSerializer.Serialize(new { op="get_command_result", id=fresh })).GetProperty("state").GetString()=="applied",
+                $"fresh battle action {kind} is acknowledged");
+        }
+        var load=Request(Action(2,5005)).GetProperty("id").GetInt32();
+        control(5,0,0); control(5,1,12);
+        Check(control(0,0,0)==2 && control(1,0,0)==5005, "load does not depend on a battle selection");
+        control(3,1,0); tick(2,1,5005);
         Check(Request($"{{\"op\":\"get_command_result\",\"id\":{load}}}").GetProperty("state").GetString()=="applied", "load acknowledgement survives generation change");
         tick(3,1,0); tick(1,16,16);
         Check(Request(Action(2,5005)).GetProperty("error").GetString()=="generation_mismatch", "semantic stale generation rejected");

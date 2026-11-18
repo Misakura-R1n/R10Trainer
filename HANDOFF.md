@@ -4,7 +4,7 @@
 
 | 项目 | 位置 |
 |---|---|
-| 源码 | v0.9.7，默认分支 `codex/initial-import`。升级时先恢复旧组件，再安装新版配套的 `full` AIN 和 DLL，随后重启游戏。 |
+| 源码 | 默认分支 `codex/initial-import` 含 v0.9.7 之后的未发布修复，见 [变更日志](CHANGELOG.md#未发布)。升级时先恢复旧组件，再安装新版配套的 `full` AIN 和 DLL，随后重启游戏。 |
 | 本地玩家包 | `artifacts/R10Trainer-v0.9.7-win-x86.zip`。构建提交和配方指纹见包内 `build-info.json`。 |
 | 共享物品★实机副本 | `artifacts/item-star-game`。游戏已退出，隔离存档路径见 `artifacts/live/item-star/bridge-sandbox.json`。 |
 | 宝箱发现率实机副本 | `artifacts/treasure-find-game`。游戏和修改器已退出，副本已恢复为配套的新版 full AIN 和 DLL。隔离存档路径见副本的 `bridge-sandbox.json`。 |
@@ -18,6 +18,8 @@
 
 | 范围 | 本地证据 |
 |---|---|
+| 连接、编辑和恢复 | `artifacts/bridge/review-fixes-managed.log` 覆盖首次等待组件心跳、失联重选、PID 复用、读档时清除和拒绝旧草稿、八版资源脚本指纹以及组件副本损坏后的原件恢复。使用模拟连接和临时文件。 |
+| 玩家包与战斗操作 | 单配方正式打包的拒绝记录见 `artifacts/bridge/review-fixes-partial-publish.log`，完整八版的隔离打包记录见 `artifacts/bridge/review-fixes-package.log`。`artifacts/bridge/review-fixes-full.log` 记录八版离线构建和安装还原，以及独立 x86 进程拒绝旧目标和旧选择中的指令。默认 MCP 输出目录在此次构建中被运行中的进程占用，独立输出的发布和冒烟记录见 `artifacts/bridge/review-fixes-controls-smoke.log`。 |
 | 中文 BugFix 资源栏 | `artifacts/live/resource-hud/observations.jsonl` 记录桥接读数。使用 `full` 组件和修改器，第一部作战任务选择界面原地显示食券与勋章补满后的 3／2，关闭开关后分别改为 1／0。第二部普通隔离档在 `full` 组件下确认冒险页金块 3→1、友情 3→0、再次补满时均恢复 3，勋章也从手动设定的 3 枚清零。关闭修改器后补满开关复位。定向场景借用编制按钮调用原版勋章奖励，实测获奖弹窗在打开期间保持 3 枚，之后显示部队级别上升，部队等级 4→5，自动补回 2 枚。定向 AIN 也用于生成第二部普通读档种子。原档 70 个文件校验一致。 |
 | 资源离线回归 | `artifacts/bridge/resource-hud-ain-regression.log` 检查 HUD 注册、释放、原地刷新与失效对象保护。`artifacts/bridge/resource-hud-build.log` 覆盖资源补充规则、x86 辅助进程、八版离线构建和逐字节恢复。符号链接用例因 Windows 权限不足跳过。 |
 | 故障状态下关闭组件 | `artifacts/bridge/20261114-fix-runtime.log`。模拟验证外部内存连接报错时仍可关闭活动组件，同时拒绝启用、数值写入、失联/异进程组件以及两层排队期间更换的会话。同会话读档后仍可关闭。未启动游戏。 |

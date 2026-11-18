@@ -10,7 +10,7 @@ internal static class ControlTests
     {
         ok = true, protocol = 1, build = BridgeProtocol.Build, pid = 42, gameThreadId = 9, heartbeat = 10, frame = 1,
         loadGeneration = generation, phase, heartbeatAgeMs = age, hpGuard = false, lastCommandId = 0,
-        lastCommandState = "none", capabilities = 31, battleReady = true
+        lastCommandState = "none", capabilities = 31, battleReady = true, battleActionsAvailable = true
     });
     private static async Task<JsonObject> Call(McpServer server, string name, object args) =>
         (await server.HandleLineAsync(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 2, method = "tools/call", @params = new { name, arguments = args } })))!;
@@ -25,11 +25,26 @@ internal static class ControlTests
     {
         await test("semantic controls preserve session, arguments and a single submission", async () =>
         {
-            var transport = new FixtureTransport(_ => """{"ok":true,"protocol":1,"build":"r10-bridge-v1","id":5,"state":"queued"}""");
+            var transport = new FixtureTransport(request => request.GetProperty("op").GetString() == "get_state" ? State() :
+                """{"ok":true,"protocol":1,"build":"r10-bridge-v1","id":5,"state":"queued"}""");
             var server = await Server(transport);
             var r = Payload(await Call(server, "use_skill", new { session = "42:123", generation = 3, party_index = 1, skill_index = 0 }));
             Check(r["outcome"]!.GetValue<string>() == "queued" && r["outcomeUnknown"]!.GetValue<bool>());
-            Check(transport.Requests.Single().GetRawText() == """{"op":"action","action":4,"argument":1,"argument2":0,"generation":3}""");
+            Check(transport.Requests.Count == 2 && transport.Requests[1].GetRawText() == """{"op":"action","action":4,"argument":1,"argument2":0,"generation":3}""");
+        });
+        await test("legacy controls cannot receive unbound battle actions", async () =>
+        {
+            var legacy = JsonNode.Parse(State())!.AsObject();
+            legacy.Remove("battleActionsAvailable");
+            var transport = new FixtureTransport(_ => legacy.ToJsonString());
+            var server = await Server(transport);
+            foreach (var name in new[] { "end_turn", "use_skill" })
+            {
+                object args = name == "end_turn" ? new { session = "42:123", generation = 3 } :
+                    new { session = "42:123", generation = 3, party_index = 1, skill_index = 0 };
+                Check(Payload(await Call(server, name, args))["error"]!["code"]!.GetValue<string>() == "battle_controls_unavailable");
+            }
+            Check(transport.Requests.All(request => request.GetProperty("op").GetString() == "get_state"));
         });
         await test("semantic invalid bounds and stale sessions never submit", async () =>
         {
