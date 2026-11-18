@@ -24,6 +24,7 @@ public sealed class GameConnection : IDisposable
     private readonly FileStream? _exe, _ain;
     public IProcessMemory Memory { get; }
     public string AinPath { get; }
+    internal bool HasLoadHooks { get; init; }
     internal (int Pid, long? CreationFileTime) ProcessIdentity { get; }
     public GameConnection(IProcessMemory memory, string ainPath)
     {
@@ -78,7 +79,7 @@ public sealed class GameConnection : IDisposable
                     GameStartConfiguration.ValidateCodeName(reader.ReadToEnd());
                 }
                 if (!memory.IsAlive) throw new IOException("游戏在版本验证期间退出。");
-                return new(memory, ainPath, exe, ain);
+                return new(memory, ainPath, exe, ain) { HasLoadHooks = IsBridgeAinFingerprint(fingerprint) };
             }
             catch { exe?.Dispose(); ain?.Dispose(); memory.Dispose(); throw; }
         }

@@ -295,6 +295,47 @@ static class UnifiedRuntimeTests
             Check(runtime.Current.ProcessId == 42 && runtime.GameDirectory == DirectoryA);
             Check((await runtime.TryCloseAsync()).Success);
         });
+        await test("unified reselect remembers a lost component only for the same process lifetime", async () =>
+        {
+            var game = new DataFixture();
+            int pid = game.Memory.ProcessId;
+            long creation = 100;
+            var ready = Snapshot(pid) with { LoadEpoch = new(pid, "fixture:reconnect", 1, true) };
+            var offline = Snapshot(null, ConnectionState.Error, false);
+            Fixture bridge = new() { Current = ready };
+            var runtime = new UnifiedTrainerRuntime(DirectoryA,
+                _ => new(new FixtureProcessMemory(game.Memory, pid, creation, () => true), "fixture.ain"),
+                _ => bridge);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            async Task WaitUntil(Func<bool> condition)
+            {
+                while (!condition()) await Task.Delay(10, timeout.Token);
+            }
+            try
+            {
+                await runtime.StartAsync();
+                await WaitUntil(() => runtime.Current.Features[FeatureId.Turn].CanEdit);
+                bridge.Publish(offline);
+                Check(!(await runtime.SetValueAsync(FeatureId.Turn, 17)).Success);
+                bridge = new() { Current = offline };
+                Check((await runtime.SelectGameAsync(DirectoryA)).Success);
+                await WaitUntil(() => runtime.Current.ProcessId == pid);
+                var rejected = await runtime.SetValueAsync(FeatureId.Turn, 17);
+                Check(!rejected.Success && rejected.Error?.Contains("暂停数据写入") == true);
+                Check(!(await runtime.SetLockAsync(FeatureId.Turn, true)).Success && game.Memory.Writes.IsEmpty);
+                bridge.Publish(ready);
+                await WaitUntil(() => runtime.Current.Features[FeatureId.Turn].CanEdit);
+                Check((await runtime.SetValueAsync(FeatureId.Turn, 5)).Success);
+
+                Check((await runtime.SelectGameAsync(null)).Success);
+                creation++;
+                bridge = new() { Current = offline };
+                Check((await runtime.SelectGameAsync(DirectoryA)).Success);
+                await WaitUntil(() => runtime.Current.Features[FeatureId.Turn].CanEdit);
+                Check((await runtime.SetValueAsync(FeatureId.Turn, 9)).Success && game.Memory.Int(game.Turn + 8) == 9);
+            }
+            finally { Check((await runtime.TryCloseAsync()).Success); }
+        });
         await test("unified unresolved data rollback survives reselect and only blocks the faulted process", async () =>
         {
             const int oldPid = 1234, otherPid = 4321;

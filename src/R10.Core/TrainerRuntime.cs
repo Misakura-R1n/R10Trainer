@@ -49,16 +49,16 @@ public sealed class TrainerRuntime : ITrainerRuntime, IGameLoadObserver
     public TrainerRuntime(Func<GameConnection?> connectionFactory, DataWriteFaults dataWriteFaults)
         : this(connectionFactory, dataWriteFaults, null) { }
     internal TrainerRuntime(Func<GameConnection?> connectionFactory, DataWriteFaults dataWriteFaults,
-        IReadOnlySet<FeatureId>? skippedValues)
+        IReadOnlySet<FeatureId>? skippedValues, HashSet<(int Pid, long? CreationFileTime)>? observedProcesses = null)
         : this(connectionFactory, (memory, path) => new R10PatchEngine(memory, path),
-            dataWriteFaults: dataWriteFaults, skippedValues: skippedValues) { }
+            dataWriteFaults: dataWriteFaults, skippedValues: skippedValues, observedProcesses: observedProcesses) { }
     internal TrainerRuntime(Func<GameConnection?> connectionFactory, Func<IProcessMemory, string, R10PatchEngine> patchFactory,
         Func<long>? clock = null, Func<int, Task>? waitForWork = null, DataWriteFaults? dataWriteFaults = null,
-        IReadOnlySet<FeatureId>? skippedValues = null)
+        IReadOnlySet<FeatureId>? skippedValues = null, HashSet<(int Pid, long? CreationFileTime)>? observedProcesses = null)
     {
         _discover = connectionFactory; _createPatches = patchFactory;
         _clock = clock ?? (() => Environment.TickCount64);
-        _loadFence = new(_clock);
+        _loadFence = new(_clock, observedProcesses);
         _dataWriteFaults = dataWriteFaults ?? new();
         _skippedValues = skippedValues;
         _waitForWork = waitForWork ?? WaitForWorkAsync;
@@ -241,6 +241,7 @@ public sealed class TrainerRuntime : ITrainerRuntime, IGameLoadObserver
             {
                 _connection = _discover();
                 if (_connection == null) { _state = ConnectionState.Searching; _error = null; return; }
+                _loadFence.Attach(_connection.ProcessIdentity, _connection.HasLoadHooks);
                 _dataFault = _dataWriteFaults.GetForConnection(_connection);
                 _data = new(_connection.Memory); _patches = _createPatches(_connection.Memory, _connection.AinPath);
                 _generation = -1; _stableGame = _stableBattle = 0; _nextFast = _nextSlow = 0; _error = null;
@@ -379,6 +380,7 @@ public sealed class TrainerRuntime : ITrainerRuntime, IGameLoadObserver
     private void DetachExited()
     {
         var connection = _connection!;
+        _loadFence.ConfirmExit();
         _dataWriteFaults.ConfirmExit(connection);
         connection.Dispose(); _connection = null; _data = null; _patches = null; _scene = null;
         _patchWorkRequested = false;
@@ -394,7 +396,7 @@ public sealed class TrainerRuntime : ITrainerRuntime, IGameLoadObserver
             if (_connection != null)
             {
                 if (_connection.Memory.IsAlive) _patches?.RestoreAll();
-                else _dataWriteFaults.ConfirmExit(_connection);
+                else { _loadFence.ConfirmExit(); _dataWriteFaults.ConfirmExit(_connection); }
                 _connection.Dispose(); _connection = null;
             }
             _patches = null; _data = null; _scene = null; _closed = true; _state = ConnectionState.Closed; _error = null;

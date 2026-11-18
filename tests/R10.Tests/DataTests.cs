@@ -275,6 +275,24 @@ public static class DataTests
             Expect<InvalidOperationException>(() => f.Engine.WriteValue(FeatureId.Food, 3));
             Check(f.Memory.Writes.Count == 0, "Write after failed readiness");
         });
+        test("runtime/data: an identified component waits for its first heartbeat after attaching", () =>
+        {
+            var game = new DataFixture();
+            var runtime = new TrainerRuntime(() => new GameConnection(game.Memory, "fixture.ain") { HasLoadHooks = true });
+            var ready = new GameLoadEpoch(game.Memory.ProcessId, "fixture:first", 1, true);
+            try
+            {
+                runtime.StartAsync().GetAwaiter().GetResult();
+                Wait(() => runtime.Current.ProcessId == ready.ProcessId);
+                var blocked = runtime.SetValueAsync(FeatureId.Turn, 17).GetAwaiter().GetResult();
+                Check(!blocked.Success && blocked.Error == GameLoadFence.SuspendedMessage && game.Memory.Writes.IsEmpty,
+                    "Instrumented game fell back to external writes before the first heartbeat");
+                runtime.ObserveGameLoad(ready);
+                Wait(() => runtime.Current.Features[FeatureId.Turn].CanEdit);
+                Check(runtime.SetValueAsync(FeatureId.Turn, 7).GetAwaiter().GetResult().Success, "Ready heartbeat did not reopen data writes");
+            }
+            finally { runtime.TryCloseAsync().GetAwaiter().GetResult(); }
+        });
         test("runtime/data: load generation cancels requested lock even when all pointers are reused", () =>
         {
             var f=new DataFixture();

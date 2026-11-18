@@ -46,7 +46,8 @@ public sealed class UnifiedTrainerRuntime : ITrainerRuntime, ICardManagementRunt
         Func<string, GameConnection?> discover, Func<string, ITrainerRuntime> createBridge)
     {
         var dataWriteFaults = new DataWriteFaults();
-        return path => (new TrainerRuntime(() => discover(path), dataWriteFaults, ComponentValues), createBridge(path));
+        var observedProcesses = new HashSet<(int Pid, long? CreationFileTime)>();
+        return path => (new TrainerRuntime(() => discover(path), dataWriteFaults, ComponentValues, observedProcesses), createBridge(path));
     }
     internal UnifiedTrainerRuntime(string? gameDirectory, Func<string, (ITrainerRuntime Memory, ITrainerRuntime Bridge)> factory)
     {
