@@ -9,7 +9,7 @@ public sealed class FeatureViewModel : ObservableObject
     private readonly Action<string> _status;
     private readonly Func<decimal, Task<bool>> _confirmStar;
     private FeatureObservation _observation = new();
-    private BattleEditContext? _battle;
+    private TrainerSnapshot _displayed = TrainerSnapshot.Empty;
     private string _draft = "";
     private string? _operationError;
     private bool _dirty, _editing, _busy, _helpOpen, _canCancel;
@@ -77,17 +77,18 @@ public sealed class FeatureViewModel : ObservableObject
         ApplyCommand = new AsyncCommand(ApplyAsync, () => CanEdit);
         HelpCommand = new RelayCommand(() => HelpOpen = !HelpOpen);
     }
-    public void Update(FeatureObservation observation, bool canCancel, BattleEditContext? battle = null)
+    public void Update(FeatureObservation observation, bool canCancel, TrainerSnapshot snapshot)
     {
-        bool battleChanged = FeatureCatalog.IsBattleHp(Id) && _battle != battle;
-        bool stateChanged = battleChanged || _observation != observation || _canCancel != canCancel;
-        if (battleChanged)
+        bool battleChanged = FeatureCatalog.IsBattleHp(Id) && _displayed.Battle != snapshot.Battle;
+        bool editContextChanged = IsNumber && (battleChanged || !_displayed.HasSameLoadAs(snapshot));
+        bool stateChanged = editContextChanged || _observation != observation || _canCancel != canCancel;
+        if (editContextChanged)
         {
-            if (_dirty) _operationError = "战斗目标已变化，请重新输入。";
+            if (_dirty) _operationError = battleChanged ? "战斗目标已变化，请重新输入。" : "游戏会话或读档状态已变化，请重新输入。";
             _dirty = false;
             _editing = false;
-            _battle = battle;
         }
+        _displayed = snapshot;
         if (IsToggle && _observation.Error is not null && observation.Error is null && observation.Requested == observation.Active)
             _operationError = null;
         _observation = observation; _canCancel = canCancel;
@@ -97,7 +98,7 @@ public sealed class FeatureViewModel : ObservableObject
     }
     public void ResetForSession()
     {
-        _dirty = false; _editing = false; _draft = ""; _operationError = null; _battle = null;
+        _dirty = false; _editing = false; _draft = ""; _operationError = null; _displayed = TrainerSnapshot.Empty;
         Changed(nameof(Draft)); RefreshState();
     }
     public void SetEditing(bool editing) => _editing = editing;
@@ -119,30 +120,28 @@ public sealed class FeatureViewModel : ObservableObject
             _operationError = IsChoice ? "请选择 10、40、80 或 200。" : $"请输入 {Definition.Minimum}～{_observation.Maximum ?? Definition.Maximum}，步长 {Definition.Step}。";
             RefreshState(); return;
         }
+        var displayed = _displayed;
+        if (!displayed.HasSameLoadAs(_runtime.Current))
+        { _operationError = "游戏会话或读档状态已变化，请重新输入。"; RefreshState(); return; }
         if (FeatureCatalog.IsBattleHp(Id))
         {
-            var battle = _battle;
+            var battle = displayed.Battle;
             if (battle is null || battle != _runtime.Current.Battle)
             { _operationError = "战斗目标已变化，请重新输入。"; RefreshState(); return; }
-            if (await RunAsync(() => _runtime.SetBattleHpAsync(Id, value, battle)) && battle == _battle)
+            if (await RunAsync(() => _runtime.SetBattleHpAsync(Id, value, battle)) && battle == _displayed.Battle)
             { _dirty = false; _draft = Format(value); Changed(nameof(Draft)); }
             return;
         }
-        GameLoadEpoch? expected = null;
         if (IsChoice)
         {
-            var before = _runtime.Current;
-            expected = before.LoadEpoch;
-            if (!before.IsSimulation && expected is not { Ready: true })
+            if (!displayed.IsSimulation && displayed.LoadEpoch is not { Ready: true })
             { _operationError = "游戏读档状态未确认，请等待连接稳定后重试。"; RefreshState(); return; }
             if (!await _confirmStar(value)) return;
-            var after = _runtime.Current;
-            if (before.IsSimulation != after.IsSimulation || expected != after.LoadEpoch || before.ProcessId != after.ProcessId)
+            if (!displayed.HasSameLoadAs(_runtime.Current))
             { _operationError = "游戏会话或读档状态已变化，请重新确认后应用。"; RefreshState(); return; }
         }
-        var succeeded = await RunAsync(() => expected is not null && IsChoice
-            ? _runtime.SetValueForEpochAsync(Id, value, expected) : _runtime.SetValueAsync(Id, value));
-        if (succeeded) { _dirty = false; _draft = Format(value); Changed(nameof(Draft)); }
+        var succeeded = await RunAsync(() => _runtime.SetDisplayedValueAsync(Id, value, displayed));
+        if (succeeded && displayed.HasSameLoadAs(_displayed)) { _dirty = false; _draft = Format(value); Changed(nameof(Draft)); }
     }
     private async Task<bool> RunAsync(Func<Task<OperationResult>> operation, string successMessage = "数值已应用")
     {

@@ -185,6 +185,8 @@ static class UnifiedRuntimeTests
                 var blocking = runtime.SetToggleAsync(FeatureId.Hp, true);
                 await entered.Task.WaitAsync(timeout.Token);
                 var oldWrite = runtime.SetValueAsync(FeatureId.Turn, 42);
+                var displayed = runtime.Current;
+                var draft = runtime.SetDisplayedValueAsync(FeatureId.Turn, 77, displayed);
                 var oldLock = runtime.SetLockAsync(FeatureId.Turn, true);
                 var oldComponentWrite = runtime.SetValueAsync(FeatureId.Food, 3);
                 Check(!oldWrite.IsCompleted && !oldLock.IsCompleted && !oldComponentWrite.IsCompleted);
@@ -196,11 +198,12 @@ static class UnifiedRuntimeTests
                 release.SetResult(OperationResult.Ok);
 
                 Check((await blocking.WaitAsync(timeout.Token)).Success);
-                var rejected = await Task.WhenAll(oldWrite, oldLock, oldComponentWrite).WaitAsync(timeout.Token);
+                var rejected = await Task.WhenAll(oldWrite, oldLock, oldComponentWrite, draft).WaitAsync(timeout.Token);
                 Check(rejected.All(result => !result.Success) && fixture.Memory.Writes.IsEmpty &&
                     fixture.Memory.Int(fixture.Turn + 8) == 7 && !runtime.Current.Features[FeatureId.Turn].LockRequested &&
                     bridge.Writes.SequenceEqual(new[] { "toggle:Hp:True" }));
-                Check((await runtime.SetValueAsync(FeatureId.Turn, 8)).Success && fixture.Memory.Int(fixture.Turn + 8) == 8);
+                Check(!(await runtime.SetDisplayedValueAsync(FeatureId.Turn, 77, displayed)).Success);
+                Check((await runtime.SetDisplayedValueAsync(FeatureId.Turn, 8, runtime.Current)).Success && fixture.Memory.Int(fixture.Turn + 8) == 8);
                 Check((await runtime.SetLockAsync(FeatureId.Turn, true)).Success);
                 Check((await runtime.SetValueAsync(FeatureId.Food, 3)).Success && bridge.Expected == next);
             }

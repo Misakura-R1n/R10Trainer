@@ -11,19 +11,21 @@ static class ConfirmationTests
         {
             var epoch = new GameLoadEpoch(42, "42:original", 3, true);
             var battle = new BattleEditContext(epoch, 7);
-            var vm = new FeatureViewModel(FeatureCatalog.Get(FeatureId.EnemyHp), new Fixture(epoch),
+            var runtime = new Fixture(epoch);
+            var displayed = runtime.Current with { Battle = battle };
+            var vm = new FeatureViewModel(FeatureCatalog.Get(FeatureId.EnemyHp), runtime,
                 _ => { }, _ => Task.FromResult(false));
             var observation = new FeatureObservation(Value: 80, Maximum: 100, CanEdit: true);
-            vm.Update(observation, true, battle);
+            vm.Update(observation, true, displayed);
             int notifications = 0;
             vm.PropertyChanged += (_, _) => notifications++;
             vm.ApplyCommand.CanExecuteChanged += (_, _) => notifications++;
-            vm.Update(observation with { }, true, battle with { });
+            vm.Update(observation with { }, true, displayed with { Battle = battle with { } });
             Check(notifications == 0 && vm.Draft == "80");
 
             vm.Draft = "75";
             notifications = 0;
-            vm.Update(observation, true, battle with { Id = 8 });
+            vm.Update(observation, true, displayed with { Battle = battle with { Id = 8 } });
             Check(notifications > 0 && vm.Draft == "80" && vm.HasError);
             return Task.CompletedTask;
         });
@@ -35,7 +37,7 @@ static class ConfirmationTests
             var runtime = new Fixture(epoch);
             runtime.Current = runtime.Current with { Battle = first };
             var vm = new FeatureViewModel(FeatureCatalog.Get(FeatureId.EnemyHp), runtime, _ => { }, _ => Task.FromResult(false));
-            vm.Update(new(Value: 80, Maximum: 100, CanEdit: true), true, first);
+            vm.Update(new(Value: 80, Maximum: 100, CanEdit: true), true, runtime.Current);
             vm.Draft = "101";
             vm.ApplyCommand.Execute(null);
             Check(vm.HasError && runtime.BattleWrite is null);
@@ -43,13 +45,37 @@ static class ConfirmationTests
             runtime.Current = runtime.Current with { Battle = next };
             vm.ApplyCommand.Execute(null);
             Check(vm.HasError && runtime.BattleWrite is null);
-            vm.Update(new(Value: 60, Maximum: 100, CanEdit: true), true, next);
+            vm.Update(new(Value: 60, Maximum: 100, CanEdit: true), true, runtime.Current);
             Check(vm.Draft == "60");
             vm.Draft = "70";
             var done = Completion(vm);
             vm.ApplyCommand.Execute(null);
             await done.WaitAsync(TimeSpan.FromSeconds(3));
             Check(runtime.BattleWrite == (next, 70m) && !vm.HasError);
+        });
+        await test("numeric drafts reject a stale screen and clear on load, session or PID changes", async () =>
+        {
+            var epoch = new GameLoadEpoch(42, "42:original", 3, true);
+            foreach (var next in new GameLoadEpoch?[] { epoch with { Generation = 4 }, epoch with { Session = "42:new" }, null })
+            {
+                var runtime = new Fixture(epoch);
+                var vm = new FeatureViewModel(FeatureCatalog.Get(FeatureId.Turn), runtime, _ => { }, _ => Task.FromResult(false));
+                vm.Update(new(Value: 5, CanEdit: true), true, runtime.Current);
+                vm.SetEditing(true);
+                vm.Draft = "77";
+                vm.Update(new(Value: 6, CanEdit: true), true, runtime.Current);
+                Check(vm.Draft == "77");
+                runtime.Current = runtime.Current with { LoadEpoch = next, ProcessId = next?.ProcessId ?? 43 };
+                vm.ApplyCommand.Execute(null);
+                Check(vm.HasError && runtime.ConditionalWrites == 0 && runtime.UnconditionalWrites == 0);
+                vm.Update(new(Value: 1, CanEdit: true), true, runtime.Current);
+                Check(vm.Draft == "1");
+                vm.Draft = "9";
+                var completed = Completion(vm);
+                vm.ApplyCommand.Execute(null);
+                await completed.WaitAsync(TimeSpan.FromSeconds(3));
+                Check(!vm.HasError && runtime.Expected == next && runtime.ConditionalWrites + runtime.UnconditionalWrites == 1);
+            }
         });
         await test("star confirmation rejects load, restart, unavailable context and changed process", async () =>
         {
@@ -61,7 +87,7 @@ static class ConfirmationTests
                 var runtime = new Fixture(epoch);
                 var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var vm = new FeatureViewModel(FeatureCatalog.Get(FeatureId.Star), runtime, _ => { }, _ => answer.Task);
-                vm.Update(new(CanEdit: true), true);
+                vm.Update(new(CanEdit: true), true, runtime.Current);
                 var done = Completion(vm);
                 vm.ApplyCommand.Execute(null);
                 runtime.Current = runtime.Current with { LoadEpoch = changed };
@@ -78,7 +104,7 @@ static class ConfirmationTests
                 var runtime = new Fixture(epoch);
                 var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var vm = new FeatureViewModel(FeatureCatalog.Get(FeatureId.Star), runtime, _ => { }, _ => answer.Task);
-                vm.Update(new(CanEdit: true), true);
+                vm.Update(new(CanEdit: true), true, runtime.Current);
                 var done = Completion(vm); vm.ApplyCommand.Execute(null); answer.SetResult(accept);
                 await done.WaitAsync(TimeSpan.FromSeconds(3));
                 Check(runtime.UnconditionalWrites == 0 && runtime.ConditionalWrites == (accept ? 1 : 0));

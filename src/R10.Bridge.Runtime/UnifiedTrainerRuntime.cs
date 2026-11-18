@@ -102,6 +102,8 @@ public sealed class UnifiedTrainerRuntime : ITrainerRuntime, ICardManagementRunt
 
     public Task<OperationResult> SetValueAsync(FeatureId id, decimal value) =>
         ExecuteAsync(id, false, (runtime, bridge) => PrepareValue(runtime, bridge, id, value), bindLoad: true);
+    public Task<OperationResult> SetDisplayedValueAsync(FeatureId id, decimal value, TrainerSnapshot displayed) =>
+        ExecuteAsync(id, false, (runtime, bridge) => PrepareValue(runtime, bridge, id, value), bindLoad: true, displayed: displayed);
     public Task<OperationResult> SetValueForEpochAsync(FeatureId id, decimal value, GameLoadEpoch expected) =>
         ExecuteAsync(id, false, (runtime, _) => () => runtime.SetValueForEpochAsync(id, value, expected));
     public Task<OperationResult> SetBattleHpAsync(FeatureId id, decimal value, BattleEditContext expected) =>
@@ -148,7 +150,8 @@ public sealed class UnifiedTrainerRuntime : ITrainerRuntime, ICardManagementRunt
     }
 
     private async Task<OperationResult> ExecuteAsync(FeatureId id, bool toggle,
-        Func<ITrainerRuntime, TrainerSnapshot, Func<Task<OperationResult>>> prepare, bool bindLoad = false, bool disableComponent = false)
+        Func<ITrainerRuntime, TrainerSnapshot, Func<Task<OperationResult>>> prepare, bool bindLoad = false, bool disableComponent = false,
+        TrainerSnapshot? displayed = null)
     {
         if (Volatile.Read(ref _transitions) != 0) return OperationResult.Fail("正在切换游戏或恢复修改，请稍后再操作。");
         Pair? pair;
@@ -157,6 +160,8 @@ public sealed class UnifiedTrainerRuntime : ITrainerRuntime, ICardManagementRunt
 
         var submittedBridge = pair.Bridge.Current;
         var submittedPid = pair.Memory.Current.ProcessId;
+        if (displayed is not null && (displayed.ProcessId != submittedPid || displayed.LoadEpoch != submittedBridge.LoadEpoch))
+            return OperationResult.Fail("游戏会话或读档状态已变化，请重新输入。");
         if (bindLoad && submittedBridge.LoadEpoch is { Ready: false })
             return OperationResult.Fail("游戏正在读档或组件状态未确认，请等待游戏就绪。");
         bool componentToggle = BridgeTrainerRuntime.ComponentFeatures.ContainsKey(id);

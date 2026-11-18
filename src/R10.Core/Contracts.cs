@@ -64,6 +64,8 @@ public sealed record TrainerSnapshot(ConnectionState Connection, string Status, 
     string RuntimeMode = "memory", string? Notice = null)
 {
     public GameLoadEpoch? LoadEpoch { get; init; }
+    public bool HasSameLoadAs(TrainerSnapshot other) =>
+        ProcessId == other.ProcessId && LoadEpoch == other.LoadEpoch && IsSimulation == other.IsSimulation;
     public bool CardManagementAvailable { get; init; }
     public bool CardBatchReadAvailable { get; init; }
     public bool ItemStarAvailable { get; init; }
@@ -86,6 +88,12 @@ public interface ITrainerRuntime
     event Action<TrainerSnapshot>? SnapshotChanged;
     Task StartAsync();
     Task<OperationResult> SetValueAsync(FeatureId id, decimal value);
+    Task<OperationResult> SetDisplayedValueAsync(FeatureId id, decimal value, TrainerSnapshot displayed)
+    {
+        if (!displayed.HasSameLoadAs(Current))
+            return Task.FromResult(OperationResult.Fail("游戏会话或读档状态已变化，请重新输入。"));
+        return displayed.LoadEpoch is { } epoch ? SetValueForEpochAsync(id, value, epoch) : SetValueAsync(id, value);
+    }
     // A delayed confirmation must carry its original authority to the execution boundary.
     Task<OperationResult> SetValueForEpochAsync(FeatureId id, decimal value, GameLoadEpoch expected) =>
         Task.FromResult(OperationResult.Fail("此连接不支持绑定读档状态的确认操作。"));
