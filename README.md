@@ -115,7 +115,7 @@ $compatibilityAin = $versions | Where-Object id -ne 'bugfix' | ForEach-Object {
 
 ### 检查与发布
 
-`build.ps1` 执行常规检查，`-Bridge` 增加 x86 组件、AIN 及安装恢复验证，`-Publish` 增加 Win32 辅助进程检查并生成 ZIP。发布前更新 `R10.App.csproj` 和 `CHANGELOG.md`，从干净提交重建 `full` 组件。
+`build.ps1` 执行常规检查，`-Bridge` 可按提供的 AIN 单独构建和验证组件。`-Publish` 要求配方完整覆盖游戏版本清单，每版恰好一份，再执行 Win32 辅助进程检查并生成 ZIP。发布前更新 `R10.App.csproj` 和 `CHANGELOG.md`，从干净提交重建 `full` 组件。
 
 产物位于 `artifacts/R10Trainer-v<版本>-win-x86/` 及同名 ZIP。`build-info.json` 记录源码提交、组件哈希和配方列表。玩家包包含运行时和 `full` 组件，MCP 与 `controls` 组件供开发使用。
 

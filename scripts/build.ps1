@@ -20,6 +20,7 @@ try {
     }
     if ($CompatibilityAin -and -not $Bridge) { throw '-CompatibilityAin requires -Bridge.' }
     $versions = Get-Content -LiteralPath src/R10.Core/Memory/GameVersions.json -Raw | ConvertFrom-Json
+    & "$repoRoot/tests/test-player-package-profiles.ps1" -Versions $versions
     & $DotNetPath build R10Trainer.slnx -c $Configuration --nologo
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
     & $DotNetPath run --project tests/R10.Tests -c $Configuration --no-build
@@ -99,21 +100,7 @@ try {
         }
         $portableIdentity = Get-Content -LiteralPath artifacts/bridge/portable/hp-patch.json -Raw | ConvertFrom-Json
         $bridgeDllHash = (Get-FileHash -LiteralPath artifacts/bridge-native/R10Bridge.dll -Algorithm SHA256).Hash
-        $recipes = if ($portableIdentity.schema -eq 2) { $portableIdentity.profiles } else { $portableIdentity }
-        $profileIdentities = @(
-            foreach ($recipe in $recipes) {
-                $matched = $versions | Where-Object sourceSha256 -EQ $recipe.sourceSha256
-                if (-not $matched -or $recipe.schema -ne 1 -or $recipe.dllSha256 -ne $bridgeDllHash -or
-                    $recipe.exeSha256 -ne $matched.exeSha256 -or $recipe.sourcePlainSha256 -ne $matched.sourcePlainSha256 -or
-                    $recipe.targetPlainSha256 -ne $matched.targetPlainSha256 -or $recipe.targetPlainLength -ne $matched.targetPlainLength) {
-                    throw 'Component recipe, game identity or DLL mismatch. Rebuild with -Bridge.'
-                }
-                [ordered]@{ id=$matched.id; exeSha256=$matched.exeSha256; originalAinSha256=$matched.sourceSha256; ainPlainSha256=$matched.targetPlainSha256 }
-            }
-        )
-        if ($profileIdentities.Count -eq 0 -or @($profileIdentities.id | Sort-Object -Unique).Count -ne $profileIdentities.Count) {
-            throw 'Component recipe list is empty or has duplicate entries.'
-        }
+        $profileIdentities = @(& "$PSScriptRoot/get-player-package-profiles.ps1" -PortableIdentity $portableIdentity -Versions $versions -BridgeDllHash $bridgeDllHash)
         $appProject = [xml](Get-Content -LiteralPath src/R10.App/R10.App.csproj -Raw)
         $version = [string]$appProject.Project.PropertyGroup.Version
         if ($version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid package version.' }
