@@ -1,6 +1,7 @@
 using R10.Bridge.Client;
 using R10.Bridge.Runtime;
 using R10.Core;
+using R10.Core.Memory;
 
 static class RuntimeTests
 {
@@ -84,10 +85,34 @@ static class RuntimeTests
                 Check((await runtime.TryCloseAsync()).Success);
             }
         });
+        await test("resource refill verifies the AIN for each process and can turn off a legacy refill", async () =>
+        {
+            var client = new RuntimeFixture { State = Ready() with { Capabilities = 59375, DataReady = true } };
+            string fingerprint = "bridge-v1:" + GameVersions.BugFix.PreviousTargets[0].Sha256;
+            int reads = 0;
+            var runtime = new BridgeTrainerRuntime(client, () => { reads++; return fingerprint; });
+            Check(GameConnection.IsSupportedGameVersion(GameConnection.SupportedExeHash, fingerprint));
+            Check((await runtime.SetValueAsync(FeatureId.Medal, 1)).Success);
+            Check(!runtime.Current.Features[FeatureId.Resources].CanEdit && runtime.Current.Features[FeatureId.Medal].CanEdit);
+            Check(!(await runtime.SetToggleAsync(FeatureId.Resources, true)).Success && client.FeatureWrites.Count == 0);
+            client.State = client.State with { ResourcesFull = true, DataReady = false };
+            Check((await runtime.SetToggleAsync(FeatureId.Resources, false)).Success && !client.State.ResourcesFull);
+            Check(reads == 1 && client.FeatureWrites.SequenceEqual(new[] { "resources_full:False" }));
+
+            foreach (var version in GameVersions.All)
+            {
+                fingerprint = "bridge-v1:" + version.TargetPlainSha256;
+                client.State = client.State with { DataReady = true, Session = "fixture:" + version.Id };
+                Check((await runtime.SetValueAsync(FeatureId.Unit, 50)).Success);
+                Check(runtime.Current.Features[FeatureId.Resources].CanEdit);
+                Check((await runtime.SetToggleAsync(FeatureId.Resources, true)).Success);
+            }
+            Check(reads == 1 + GameVersions.All.Count && (await runtime.TryCloseAsync()).Success && !client.State.ResourcesFull);
+        });
         await test("typed data uses game readiness, enforces full exclusion, and closes owned full flag", async () =>
         {
             var client=new RuntimeFixture { State=Ready() with { Capabilities=495,DataReady=true,Food=1,Medal=2,Friendship=0,Unit=50 } };
-            var runtime=new BridgeTrainerRuntime(client);
+            var runtime=new BridgeTrainerRuntime(client, () => GameConnection.SupportedBridgeAinFingerprint);
             Check((await runtime.SetValueAsync(FeatureId.Food,3)).Success && client.ValueWrites.Count==1);
             Check(!(await runtime.SetValueAsync(FeatureId.Star,99)).Success && client.ValueWrites.Count==1);
             Check((await runtime.SetToggleAsync(FeatureId.Resources,true)).Success);

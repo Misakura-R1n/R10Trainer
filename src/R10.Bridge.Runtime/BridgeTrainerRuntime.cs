@@ -1,5 +1,6 @@
 using R10.Bridge.Client;
 using R10.Core;
+using R10.Core.Memory;
 
 namespace R10.Bridge.Runtime;
 
@@ -28,6 +29,9 @@ public sealed class BridgeTrainerRuntime : ITrainerRuntime, ICardManagementRunti
         [FeatureId.Unit]="unit", [FeatureId.Star]="star"
     };
     private readonly IBridgeClient _client;
+    private readonly Func<string>? _readAinFingerprint;
+    private string? _refillSession;
+    private bool _refillPreservesMedalReward;
     private readonly SemaphoreSlim _gate = new(1);
     private readonly CancellationTokenSource _stop = new();
     private readonly object _startGate = new();
@@ -41,8 +45,11 @@ public sealed class BridgeTrainerRuntime : ITrainerRuntime, ICardManagementRunti
     public TrainerSnapshot Current => Volatile.Read(ref _current);
     public event Action<TrainerSnapshot>? SnapshotChanged;
 
-    public BridgeTrainerRuntime(string gameDirectory) : this(new DiscoveringBridgeClient(gameDirectory)) { }
-    public BridgeTrainerRuntime(IBridgeClient client) => _client=client;
+    public BridgeTrainerRuntime(string gameDirectory) : this(new DiscoveringBridgeClient(gameDirectory),
+        () => GameConnection.ReadAinFingerprint(Path.Combine(gameDirectory, "Rance10.ain"))) { }
+    public BridgeTrainerRuntime(IBridgeClient client) : this(client, null) { }
+    internal BridgeTrainerRuntime(IBridgeClient client, Func<string>? readAinFingerprint)
+    { _client = client; _readAinFingerprint = readAinFingerprint; }
     public Task StartAsync() { lock (_startGate) { if (!_closed) _loop ??= Task.Run(PollAsync); } return Task.CompletedTask; }
     public Task<OperationResult> SetValueAsync(FeatureId id,decimal value) =>
         SetValueCoreAsync(id,value,null,FeatureCatalog.IsBattleHp(id) ? Current.Battle : null);
@@ -174,6 +181,8 @@ public sealed class BridgeTrainerRuntime : ITrainerRuntime, ICardManagementRunti
                 return OperationResult.Fail("游戏会话已变化，请重新确认后操作。");
             if (_ownedSession is not null && _ownedSession!=state.Session) { _owned.Clear(); _ownedSession=null; previouslyOwned=false; previousSession=null; }
             if (!CanWrite(state, id) || (id==FeatureId.Resources && enabled && !CanWriteData(state))) return OperationResult.Fail("游戏组件尚未就绪，或当前版本不支持此功能。");
+            if (id == FeatureId.Resources && enabled && !SupportsMedalReward(state))
+                return OperationResult.Fail("请更新游戏组件后再启用资源全满。");
             if (enabled) { _owned.Add(id); _ownedSession=state.Session; }
             var command=await ChangeFeatureAsync(state,id,enabled).ConfigureAwait(false);
             if (command.State=="rejected" && enabled) { if (previouslyOwned) _owned.Add(id); else _owned.Remove(id); _ownedSession=previousSession; }
@@ -302,9 +311,11 @@ public sealed class BridgeTrainerRuntime : ITrainerRuntime, ICardManagementRunti
                 Help:FeatureCatalog.Get(id).Help,ActiveDescription:"游戏线程已应用开关；具体玩法验证范围见说明。");
         }
         bool dataReady=CanWriteData(state);
+        bool medalReward = SupportsMedalReward(state);
         features[FeatureId.Resources]=new(Requested:state.ResourcesFull,Active:state.ResourcesFull && dataReady,
-            CanEdit:CanWrite(state,FeatureId.Resources) && (dataReady || state.ResourcesFull),
-            Detail:"在游戏更新时补足资源，保留正常消费流程；关闭不回退已改数值。", Help:FeatureCatalog.Get(FeatureId.Resources).Help);
+            CanEdit:CanWrite(state,FeatureId.Resources) && (state.ResourcesFull || (dataReady && medalReward)),
+            Detail:medalReward ? "自动补至 2 枚勋章，第 3 枚由游戏正常结算。" : "请更新游戏组件后再启用资源全满。",
+            Help:FeatureCatalog.Get(FeatureId.Resources).Help);
         foreach (var id in ValueFeatures.Keys)
         {
             long? current=id switch { FeatureId.Food=>state.Food, FeatureId.Medal=>state.Medal, FeatureId.Friendship=>state.Friendship, FeatureId.Unit=>state.Unit, _=>null };
@@ -353,6 +364,22 @@ public sealed class BridgeTrainerRuntime : ITrainerRuntime, ICardManagementRunti
         state.BattleFeaturesAvailable && state.OrdinaryBattle && state.BattleReady && state.BattleContext > 0 &&
         ReadEpoch(state) is { Ready: true } epoch ? new(epoch, state.BattleContext) : null;
     private static bool CanWriteData(BridgeState state) => CanWrite(state,FeatureId.Resources) && state.DataReady;
+    private bool SupportsMedalReward(BridgeState state)
+    {
+        if (!state.DataAvailable || state.Session is null || _readAinFingerprint is null) return false;
+        if (_refillSession != state.Session)
+        {
+            // v0.9.6 and v0.9.7 report the same capability bits. The refill rule lives in the AIN.
+            try
+            {
+                string fingerprint = _readAinFingerprint();
+                _refillPreservesMedalReward = GameVersions.All.Any(version => version.BridgeFingerprint == fingerprint);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+            _refillSession = state.Session;
+        }
+        return _refillPreservesMedalReward;
+    }
     private static bool CanWrite(BridgeState state,FeatureId id=FeatureId.Hp) =>
         state.Phase==1 && state.ScriptVersion==1 && state.HeartbeatAgeMs is >=0 and <=2000 &&
         ComponentFeatures.TryGetValue(id,out var feature) && (state.Capabilities.GetValueOrDefault() & feature.Capability)!=0 &&
