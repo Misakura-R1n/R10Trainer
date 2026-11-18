@@ -132,7 +132,7 @@ public sealed class BridgeInstaller
             WriteNew(Path.Combine(staging,TargetNames[i]+".installed"),replacements[i]);
         }
         WriteNew(Path.Combine(staging,"manifest.json"),JsonSerializer.SerializeToUtf8Bytes(manifest,AinPatch.Json));
-        ValidateBackups(staging,manifest);
+        ValidateBackups(staging,manifest,includeInstalled:true);
         _=GetOwnedStates(directory,manifest); // All original files still match, before the journal is published.
         _failurePoint?.Invoke("before-journal");
         Directory.Move(staging,journal);
@@ -158,13 +158,14 @@ public sealed class BridgeInstaller
     {
         string journal=Path.Combine(directory,JournalName);
         if (!Directory.Exists(journal)) throw new IOException("没有此修改器建立的安装前备份。");
-        var (manifest,version)=ReadManifest(journal,exeHash); ValidateBackups(journal,manifest);
+        var (manifest,version)=ReadManifest(journal,exeHash);
         RestoreFiles(directory,journal,manifest);
         return new(BridgeInstallState.NotInstalled,$"已恢复{version.Name}安装组件前的文件。备份已归档保留。",true,false,false);
     }
 
     private void RestoreFiles(string directory,string journal,InstallManifest manifest)
     {
+        ValidateBackups(journal,manifest);
         _=GetOwnedStates(directory,manifest); // Preflight all targets; an unknown change prevents every restore write.
         foreach (var file in manifest.Files.Reverse())
         {
@@ -238,12 +239,12 @@ public sealed class BridgeInstaller
         return (manifest,version);
     }
     private static bool ValidHash(string? hash) => hash is not null && hash.Length==64 && hash.All(Uri.IsHexDigit);
-    private static void ValidateBackups(string journal,InstallManifest manifest)
+    private static void ValidateBackups(string journal,InstallManifest manifest,bool includeInstalled=false)
     {
         foreach (var file in manifest.Files)
         {
             if (file.OriginalHash is { } original && !AinPatch.Same(HashFile(Path.Combine(journal,file.Name+".original")),original)) throw new IOException("原版备份校验失败，停止操作。");
-            if (!AinPatch.Same(HashFile(Path.Combine(journal,file.Name+".installed")),file.InstalledHash)) throw new IOException("组件备份校验失败，停止操作。");
+            if (includeInstalled && !AinPatch.Same(HashFile(Path.Combine(journal,file.Name+".installed")),file.InstalledHash)) throw new IOException("组件备份校验失败，停止操作。");
         }
     }
     private static OwnedState[] GetOwnedStates(string directory,InstallManifest manifest) => manifest.Files.Select(file=>GetOwnedState(Path.Combine(directory,file.Name),file)).ToArray();

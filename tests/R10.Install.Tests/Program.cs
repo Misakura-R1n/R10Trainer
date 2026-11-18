@@ -98,6 +98,23 @@ await Test("restore preflights all files before touching any",async()=>
     await Reject(()=>installer.RestoreAsync(f.Game));
     Check(File.ReadAllBytes(f.File("Rance10.ain")).SequenceEqual(ain) && File.Exists(f.File("R10Bridge.dll")),"partial restore on unknown input");
 });
+await Test("restore uses verified originals when installed backup copies are corrupt or missing",async()=>
+{
+    foreach (bool partial in new[] { false, true })
+    {
+        using var f = new Fixture();
+        var installer = f.Installer();
+        await installer.InstallAsync(f.Game);
+        File.WriteAllText(Path.Combine(f.Journal, "R10Bridge.dll.installed"), "corrupt");
+        File.Delete(Path.Combine(f.Journal, "Rance10.ain.installed"));
+        File.Delete(Path.Combine(f.Journal, "AliceStart.ini.installed"));
+        if (partial) File.WriteAllBytes(f.File("AliceStart.ini"), f.Ini);
+        var status = await installer.InspectAsync(f.Game);
+        Check(status.CanRestore && status.IsInstalled == !partial, "wrong recovery state for owned files");
+        await installer.RestoreAsync(f.Game);
+        f.AssertOriginal();
+    }
+});
 await Test("corrupt original backup prevents every restore write",async()=>
 {
     using var f=new Fixture(); var installer=f.Installer(); await installer.InstallAsync(f.Game);
