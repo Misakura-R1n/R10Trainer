@@ -5,6 +5,7 @@
 | 项目 | 位置 |
 |---|---|
 | 源码 | 默认分支 `codex/initial-import` 含 v0.9.7 之后的未发布修复，见 [变更日志](CHANGELOG.md#未发布)。升级时先恢复旧组件，再安装新版配套的 `full` AIN 和 DLL，随后重启游戏。 |
+| 本机 .NET SDK | 从仓库根目录运行构建脚本时，传入 `-DotNetPath '..\AliceInCradle\.tools\dotnet\dotnet.exe'` 可使用本机的 SDK 10.0.403。 |
 | 本地玩家包 | `artifacts/R10Trainer-v0.9.7-win-x86.zip`。构建提交和配方指纹见包内 `build-info.json`。 |
 | 共享物品★实机副本 | `artifacts/item-star-game`。游戏已退出，隔离存档路径见 `artifacts/live/item-star/bridge-sandbox.json`。 |
 | 宝箱发现率实机副本 | `artifacts/treasure-find-game`。游戏和修改器已退出，副本已恢复为配套的新版 full AIN 和 DLL。隔离存档路径见副本的 `bridge-sandbox.json`。 |
