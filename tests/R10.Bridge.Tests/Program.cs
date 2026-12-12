@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using R10.Bridge.Client;
 using R10.Bridge.Runtime;
 using R10.Core;
+using R10.Core.Memory;
 using R10.Mcp;
 
 var passed = 0;
@@ -336,6 +337,52 @@ await Test("MCP treasure discovery uses the component toggle with the supplied s
     var result = Content(await Call(server, "set_feature", new { session = "42:123", feature = "treasure_find", enabled = true, generation = 3 }));
     Check(result["outcome"]!.GetValue<string>() == "queued");
     Check(transport.Requests.Single().GetRawText() == "{\"op\":\"set_feature\",\"feature\":\"treasure_find\",\"enabled\":true,\"generation\":3}");
+});
+await Test("MCP checks refill script and session on enable only, including developer controls", async () =>
+{
+    var version = GameVersions.BugFix;
+    var legacy = version.PreviousTargets.First(t => !t.PreservesMedalReward);
+    bool controls = false;
+    var transport = new FixtureTransport(request =>
+    {
+        if (request.GetProperty("op").GetString() != "get_state") return Ok(new { id = 7, state = "queued" });
+        var state = JsonNode.Parse(State())!.AsObject();
+        state["capabilities"] = controls ? 59391 : 59375;
+        state["dataReady"] = true;
+        return state.ToJsonString();
+    });
+    string? hash = legacy.Sha256;
+    var server = new McpServer(new BridgeClient(42, transport), readAinFingerprint: _ =>
+        hash is null ? throw new IOException() : "bridge-v1:" + hash);
+    await Initialize(server);
+    async Task Verify(bool enabled, string? error = null, string session = "42:123", int generation = 3)
+    {
+        transport.Requests.Clear();
+        var result = Content(await Call(server, "set_feature", new { session, feature = "resources_full", enabled, generation }));
+        Check(result["error"]?["code"]?.GetValue<string>() == error);
+        Check(result["ok"]!.GetValue<bool>() == (error is null));
+        Check(transport.Requests.Count(r => r.GetProperty("op").GetString() == "set_feature") == (error is null ? 1 : 0));
+        Check(transport.Requests.Count(r => r.GetProperty("op").GetString() == "get_state") == (enabled ? 1 : 0));
+    }
+    await Verify(true, "refill_update_required");
+    hash = null;
+    await Verify(true, "ain_unavailable");
+    await Verify(false);
+    hash = version.TargetPlainSha256;
+    await Verify(true, "session_changed", session: "42:456");
+    await Verify(true, "generation_mismatch", generation: 2);
+    await Verify(true);
+    foreach (var previous in version.PreviousTargets.Where(t => t.PreservesMedalReward))
+    {
+        hash = previous.Sha256;
+        await Verify(true);
+    }
+    controls = true;
+    await Verify(true, "refill_update_required");
+    hash = version.ControlsTarget!.Sha256;
+    await Verify(true);
+    controls = false;
+    await Verify(true, "refill_update_required");
 });
 await Test("MCP bounded wait retains command ID and unknown outcome", async () =>
 {

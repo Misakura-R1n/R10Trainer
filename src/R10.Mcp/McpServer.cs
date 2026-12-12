@@ -1,11 +1,14 @@
 using System.Collections.Concurrent;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using R10.Bridge.Client;
+using R10.Core.Memory;
 
 namespace R10.Mcp;
 
-public sealed class McpServer(IBridgeClient bridge, IGameInput? gameInput = null)
+public sealed class McpServer(IBridgeClient bridge, IGameInput? gameInput = null, Func<BridgeState, string>? readAinFingerprint = null)
 {
     private readonly IGameInput _input = gameInput ?? new GameInput();
     private readonly SemaphoreSlim _mutationGate = new(1);
@@ -206,13 +209,16 @@ public sealed class McpServer(IBridgeClient bridge, IGameInput? gameInput = null
                 case "set_feature":
                     Only(arguments, "feature", "enabled", "generation", "wait_ms", "session");
                     operationSession = RequiredSession(arguments);
-                    if (String(arguments["feature"]) is not ("hp_guard" or "no_duplicate_cards" or "food_redraw" or "auto_redistribute" or "resources_full" or "extra_treasure_pick" or "treasure_find")) throw new ToolParameterException("Unsupported feature");
+                    var feature = String(arguments["feature"]);
+                    if (feature is not ("hp_guard" or "no_duplicate_cards" or "food_redraw" or "auto_redistribute" or "resources_full" or "extra_treasure_pick" or "treasure_find")) throw new ToolParameterException("Unsupported feature");
                     if (arguments["enabled"] is not JsonValue enabledNode || !enabledNode.TryGetValue<bool>(out var enabled))
                         throw new ToolParameterException("enabled must be boolean");
                     var generation = PositiveInteger(arguments, "generation", allowZero: true);
                     var waitMs = arguments.ContainsKey("wait_ms") ? PositiveInteger(arguments, "wait_ms", allowZero: true) : 0;
                     if (waitMs > 5000) throw new ToolParameterException("wait_ms must be between 0 and 5000");
-                    var accepted = await bridge.SetFeatureForSessionAsync(operationSession, String(arguments["feature"])!, enabled, generation, cancellationToken).ConfigureAwait(false);
+                    if (feature == "resources_full" && enabled)
+                        await CheckRefillAsync(operationSession, generation, cancellationToken).ConfigureAwait(false);
+                    var accepted = await bridge.SetFeatureForSessionAsync(operationSession, feature, enabled, generation, cancellationToken).ConfigureAwait(false);
                     if (waitMs == 0 || accepted.IsTerminal) return ToolResult(CommandEnvelope(accepted, operationSession));
                     return await WaitForCommandAsync(accepted, operationSession, (int)waitMs, cancellationToken).ConfigureAwait(false);
                 default: throw new ToolParameterException($"Unknown tool: {name}");
@@ -224,6 +230,33 @@ public sealed class McpServer(IBridgeClient bridge, IGameInput? gameInput = null
                 outcomeUnknown: error.OutcomeUnknown, live: false, session: operationSession));
         }
         finally { if (mutation) _mutationGate.Release(); }
+    }
+
+    private async Task CheckRefillAsync(string session, long generation, CancellationToken cancellationToken)
+    {
+        var state = await bridge.GetStateAsync(cancellationToken).ConfigureAwait(false);
+        if (state.Session != session) throw new BridgeException("session_changed", "Read the current game session before enabling refill.");
+        if (state.LoadGeneration != generation) throw new BridgeException("generation_mismatch", "Read state after loading before enabling refill.");
+        if (!state.DataAvailable || !state.DataReady) throw new BridgeException("data_not_ready", "Resource data is not ready.");
+        string fingerprint;
+        try
+        {
+            if (bridge.IsSimulation) fingerprint = readAinFingerprint?.Invoke(state) ?? "";
+            else
+            {
+                using var process = Process.GetProcessById(state.Pid);
+                if (new BridgeProcessIdentity(process.Id, process.StartTime.ToUniversalTime().Ticks).Session != session)
+                    throw new BridgeException("session_changed", "The game restarted before refill verification.");
+                var directory = Path.GetDirectoryName(process.MainModule?.FileName) ?? throw new IOException("Game directory unavailable.");
+                fingerprint = GameConnection.ReadAinFingerprint(Path.Combine(directory, "Rance10.ain"), controls: state.ControlsAvailable);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException or InvalidOperationException)
+        {
+            throw new BridgeException("ain_unavailable", "Cannot verify the selected game's resource refill script.", inner: error);
+        }
+        if (!GameVersions.PreservesMedalReward(fingerprint, state.ControlsAvailable))
+            throw new BridgeException("refill_update_required", "Update the game component to preserve the third-medal reward.");
     }
 
     private async Task<JsonObject> WaitForCommandAsync(BridgeCommand command, string session, int waitMs, CancellationToken cancellationToken)
