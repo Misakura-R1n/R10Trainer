@@ -1,6 +1,7 @@
 """Filesystem fixtures only: no real game, saves, DLL loading, or process access."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -195,6 +196,36 @@ class SandboxTests(unittest.TestCase):
             self.prepare()
         self.assertFalse((self.target / "Rance10.exe").exists())
         self.assertIn(b'"R10SandboxTest"', (self.target / "AliceStart.ini").read_bytes())
+
+    def test_unreadable_subtree_cannot_pass_as_an_empty_copy(self):
+        scandir = os.scandir
+        for folder in (self.source / "EmptyDataDirectory", self.save_source):
+            def deny(path):
+                if Path(path) == folder:
+                    raise PermissionError("denied directory enumeration")
+                return scandir(path)
+
+            with self.subTest(folder=folder), patch.object(os, "scandir", side_effect=deny):
+                with self.assertRaisesRegex(PermissionError, "denied directory enumeration"):
+                    self.prepare()
+                self.assertFalse(self.target.exists())
+
+    def test_failed_second_game_walk_aborts_before_publishing_executable(self):
+        scandir = os.scandir
+        visits = 0
+
+        def fail_second_visit(path):
+            nonlocal visits
+            if Path(path) == self.source:
+                visits += 1
+                if visits == 2:
+                    raise OSError("asset directory became unavailable")
+            return scandir(path)
+
+        with patch.object(os, "scandir", side_effect=fail_second_visit):
+            with self.assertRaisesRegex(RuntimeError, "asset directory became unavailable"):
+                self.prepare()
+        self.assertFalse((self.target / "Rance10.exe").exists())
 
     def test_copy_failure_leaves_only_isolated_unlaunchable_partial_copy(self):
         copy = shutil.copy2

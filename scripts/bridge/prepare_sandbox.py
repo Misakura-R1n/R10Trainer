@@ -48,11 +48,15 @@ def reject_reparse(path: Path) -> None:
                     f"Reparse points/symlinks are not accepted: {candidate}")
 
 
+def raise_walk_error(error: OSError) -> None:
+    raise error
+
+
 def inventory(directory: Path) -> list[Path]:
     require(directory.is_dir(), f"Directory does not exist: {directory}")
     reject_reparse(directory)
     result = []
-    for current, directories, files in os.walk(directory, followlinks=False):
+    for current, directories, files in os.walk(directory, onerror=raise_walk_error, followlinks=False):
         for name in directories + files:
             child = Path(current) / name
             reject_reparse(child)
@@ -151,7 +155,7 @@ def prepare(source: Path, target: Path, save_root: Path, game_name: str,
         (target / "AliceStart.ini").write_bytes(ini)  # never put the original GameName in the copy
         shutil.copy2(bridge_ain, target / "Rance10.ain")
         (target / "R10Bridge.dll").write_bytes(dll)
-        for current, directories, _ in os.walk(source, followlinks=False):
+        for current, directories, _ in os.walk(source, onerror=raise_walk_error, followlinks=False):
             for directory in directories:
                 relative = (Path(current) / directory).relative_to(source)
                 (target / relative).mkdir(parents=True, exist_ok=True)
