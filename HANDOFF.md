@@ -4,9 +4,9 @@
 
 | 项目 | 位置 |
 |---|---|
-| 源码 | 默认分支 `codex/initial-import` 含 v0.9.7 之后的未发布修复，见 [变更日志](CHANGELOG.md#未发布)。升级时先恢复旧组件，再安装新版配套的 `full` AIN 和 DLL，随后重启游戏。 |
+| 源码 | 默认分支 `codex/initial-import`，版本 [v0.9.8](CHANGELOG.md#098--2026-12-12)。升级时先恢复旧组件，再安装新版配套的 `full` AIN 和 DLL，随后重启游戏。 |
 | 本机 .NET SDK | 从仓库根目录运行构建脚本时，传入 `-DotNetPath '..\AliceInCradle\.tools\dotnet\dotnet.exe'` 可使用本机的 SDK 10.0.403。 |
-| 本地玩家包 | `artifacts/R10Trainer-v0.9.7-win-x86.zip`。构建提交和配方指纹见包内 `build-info.json`。 |
+| 本地玩家包 | `artifacts/R10Trainer-v0.9.8-win-x86.zip`。构建提交和配方指纹见包内 `build-info.json`。 |
 | 共享物品★实机副本 | `artifacts/item-star-game`。游戏已退出，隔离存档路径见 `artifacts/live/item-star/bridge-sandbox.json`。 |
 | 宝箱发现率实机副本 | `artifacts/treasure-find-game`。游戏和修改器已退出，副本已恢复为配套的新版 full AIN 和 DLL。隔离存档路径见副本的 `bridge-sandbox.json`。 |
 | 资源实机副本 | `artifacts/live/resource-hud/game-bugfix`，已恢复为配套的 `full` 组件。游戏和修改器均已退出，隔离存档及文件校验见同目录的 `bridge-sandbox.json` 和上级目录的 `integrity.json`。 |
@@ -19,6 +19,7 @@
 
 | 范围 | 本地证据 |
 |---|---|
+| v0.9.8 | `artifacts/bridge/v0.9.8-package-build.log` 记录八版离线构建、临时副本安装还原与 x86 辅助进程检查。模拟回归包括拒绝命令后解除旧锁、重新采样前禁用旧输入、同 PID 重启、管道截断及卡片详情刷新。`v0.9.8-controls.log` 和 `v0.9.8-single.log` 分别对应开发组件和单独构建 40 级宝箱补丁。符号链接用例因 Windows 权限不足跳过。下列实机记录来自此前版本。 |
 | 连接、编辑和恢复 | `artifacts/bridge/review-fixes-managed.log` 覆盖首次等待组件心跳、失联重选、PID 复用、读档时清除和拒绝旧草稿、八版资源脚本指纹以及组件副本损坏后的原件恢复。使用模拟连接和临时文件。 |
 | 玩家包与战斗操作 | 单配方正式打包的拒绝记录见 `artifacts/bridge/review-fixes-partial-publish.log`，完整八版的隔离打包记录见 `artifacts/bridge/review-fixes-package.log`。`artifacts/bridge/review-fixes-full.log` 记录八版离线构建和安装还原，以及独立 x86 进程拒绝旧目标和旧选择中的指令。默认 MCP 输出目录在此次构建中被运行中的进程占用，独立输出的发布和冒烟记录见 `artifacts/bridge/review-fixes-controls-smoke.log`。 |
 | 中文 BugFix 资源栏 | `artifacts/live/resource-hud/observations.jsonl` 记录桥接读数。使用 `full` 组件和修改器，第一部作战任务选择界面原地显示食券与勋章补满后的 3／2，关闭开关后分别改为 1／0。第二部普通隔离档在 `full` 组件下确认冒险页金块 3→1、友情 3→0、再次补满时均恢复 3，勋章也从手动设定的 3 枚清零。关闭修改器后补满开关复位。定向场景借用编制按钮调用原版勋章奖励，实测获奖弹窗在打开期间保持 3 枚，之后显示部队级别上升，部队等级 4→5，自动补回 2 枚。定向 AIN 也用于生成第二部普通读档种子。原档 70 个文件校验一致。 |
@@ -48,6 +49,7 @@
 
 ## 待验证
 
+- 用隔离存档实机核对 v0.9.8 的跨档锁定、重启后的排队开关、连续修改资源，以及批量调星后队伍 HP、AT 和卡片详情的刷新。当前批量调星只验证了离线字节码的调用顺序和缺少对象时的拒绝行为。
 - 用中文 BugFix 隔离存档核对从结算或选卡场景直接恢复时的卡片管理限制及退出后的卡表读取。
 - 用第二部隔离存档补测通用卡去重的实机表现。
 - 核对「宝箱卡牌可获取＋1」在低阶宝箱、困难难度和已有周目奖励时的实机效果。
