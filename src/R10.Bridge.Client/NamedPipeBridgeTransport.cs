@@ -60,7 +60,7 @@ public sealed class NamedPipeBridgeTransport : IBridgeTransport
                 mutation && submitted ? "The command may have been queued; do not automatically resubmit it." : "The bridge request did not complete.",
                 mutation && submitted, error);
         }
-        catch (Exception error) when (error is IOException or JsonException or Win32Exception or UnauthorizedAccessException or System.Text.DecoderFallbackException or InvalidOperationException or ArgumentException)
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or Win32Exception or UnauthorizedAccessException or System.Text.DecoderFallbackException or InvalidOperationException or ArgumentException)
         {
             throw new BridgeException("transport_error", error.Message, mutation && submitted, error);
         }

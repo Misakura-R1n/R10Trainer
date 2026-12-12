@@ -425,6 +425,26 @@ if (OperatingSystem.IsWindows())
         });
         await new BridgeClient(Environment.ProcessId).PingAsync(); await host;
     });
+    await Test("truncated and oversized pipe replies preserve mutation uncertainty", async () =>
+    {
+        foreach (bool mutation in new[] { true, false })
+        foreach (bool oversized in new[] { true, false })
+        {
+            using var server = new NamedPipeServerStream(BridgeProtocol.PipeName(Environment.ProcessId), PipeDirection.InOut, 1,
+                PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            var host = Task.Run(async () =>
+            {
+                await server.WaitForConnectionAsync();
+                Check(await new BoundedJsonLine(server, 4096).ReadAsync() is not null);
+                await server.WriteAsync(oversized ? new byte[BridgeProtocol.MaximumLineBytes + 1] : "{\"ok\":"u8.ToArray());
+                server.Close();
+            });
+            var client = new BridgeClient(Environment.ProcessId);
+            var error = await Error(() => mutation ? client.SetFeatureAsync("hp_guard", true, 3) : client.PingAsync());
+            await host;
+            Check(error.Code == "transport_error" && error.InnerException is InvalidDataException && error.OutcomeUnknown == mutation);
+        }
+    });
     await Test("pipe timeout after mutation send is unknown and never retries (fixture)", async () =>
     {
         using var server = new NamedPipeServerStream(BridgeProtocol.PipeName(Environment.ProcessId), PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
