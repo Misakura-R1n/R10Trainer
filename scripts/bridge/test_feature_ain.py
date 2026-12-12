@@ -6,6 +6,7 @@ import unittest
 import zlib
 import build_instrumented_ain as builder
 from ain_profiles import LAYOUTS, VERSION_BY_SOURCE
+from export_portable_patch import export
 from feature_ain import TREASURE_FIND, TREASURE_FIND_CAPABILITY
 
 
@@ -13,6 +14,9 @@ class FeatureTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         raw, report, _ = builder.build(SOURCE.read_bytes(), 'full')
+        cls.generated = raw
+        cls.report = report
+        cls.layout = LAYOUTS[report['sourceVersion']]
         cls.code = zlib.decompress(raw[16:])[16:16 + report['newCodeLength']]
 
     def run_site(self, pc, width, enabled, delegate_done=False, *, code=None, stack=None, members=None, continuations=()):
@@ -59,37 +63,61 @@ class FeatureTests(unittest.TestCase):
                 if delegate_done:pc=args[1]
         self.fail('Continuation did not reach original code')
 
+    def test_export_requires_a_verified_build_with_a_matching_dll(self):
+        source = SOURCE.read_bytes()
+        dll = b'fixture bridge'
+        parsed = dict(self.report, aliceOfflineParsePassed=True)
+        for report in (parsed, dict(parsed, dllSha256=builder.sha(b'other bridge'))):
+            with self.assertRaisesRegex(ValueError, 'matching hash'):
+                export(source, dll, (self.generated, report))
+        with self.assertRaisesRegex(ValueError, 'Offline AIN validation'):
+            export(source, dll, (self.generated, dict(self.report, dllSha256=builder.sha(dll))))
+
     def test_food_callback_preserves_receiver(self):
+        if self.layout.patch_managed_rerolls:
+            self.skipTest('The game patch owns the food callback')
+        pc = self.layout.relocate(0x3B085C)
         for enabled in (False,True):
-            self.assertEqual(self.run_site(0x3B085C,6,enabled),
-                             (0x3B0862,['caller-context',0x6085 if enabled else 0x6080],[6]))
+            self.assertEqual(self.run_site(pc,6,enabled),
+                             (pc + 6,['caller-context',0x6085 if enabled else 0x6080],[6]))
 
     def test_food_delay_does_not_touch_consumption(self):
+        if self.layout.patch_managed_rerolls:
+            self.skipTest('The game patch owns the food delay')
+        pc = self.layout.relocate(0x3B1318)
         for enabled in (False,True):
-            self.assertEqual(self.run_site(0x3B1318,6,enabled),
-                             (0x3B131E,['caller-context',0 if enabled else 2000],[6]))
+            self.assertEqual(self.run_site(pc,6,enabled),
+                             (pc + 6,['caller-context',0 if enabled else 2000],[6]))
 
     def test_delegate_body_still_runs_and_only_exit_changes(self):
+        if self.layout.patch_managed_rerolls:
+            self.skipTest('The game patch owns the auto-battle delegate')
+        pc = self.layout.relocate(0x3E4B34)
+        normal = self.layout.relocate(0x3E4B44)
+        repick = self.layout.relocate(0x3E4BA4)
         for enabled in (False,True):
             for done in (False,True):
-                target=(0x3E4BA4 if enabled else 0x3E4B44) if done else 0x3E4B3E
-                self.assertEqual(self.run_site(0x3E4B34,10,enabled,done,continuations=(0x3E4B44, 0x3E4BA4)),
+                target=(repick if enabled else normal) if done else pc + 10
+                self.assertEqual(self.run_site(pc,10,enabled,done,continuations=(normal, repick)),
                                  (target,['caller-context'],[7,'delegate']))
 
     def test_extra_pick_updates_both_counts_with_one_switch_read(self):
+        if self.layout.has_extra_treasure_bonus:
+            self.skipTest('The game patch uses the existing treasure bonus branch')
+        pc = self.layout.relocate(0x3ACB0A)
         for enabled in (False, True):
             for initial_limit in (1, 2):
                 for candidate_count in (2, 3):
                     with self.subTest(enabled=enabled, initial_limit=initial_limit, candidate_count=candidate_count):
                         members = {2: candidate_count}
-                        result = self.run_site(0x3ACB0A, 6, enabled,
+                        result = self.run_site(pc, 6, enabled,
                             stack=['caller-context', 'selector', 6, initial_limit], members=members)
-                        self.assertEqual(result, (0x3ACB10, ['caller-context', 'selector'], [20]))
+                        self.assertEqual(result, (pc + 6, ['caller-context', 'selector'], [20]))
                         self.assertEqual(members, {2: 3 if enabled else candidate_count, 6: initial_limit + enabled})
 
     def test_extra_pick_preserves_existing_game_bonus_branch(self):
         checked = 0
-        for path in COMPATIBILITY_SOURCES:
+        for path in [SOURCE, *COMPATIBILITY_SOURCES]:
             raw = path.read_bytes()
             version = VERSION_BY_SOURCE[builder.sha(raw)]
             if not LAYOUTS[version['id']].has_extra_treasure_bonus:
@@ -126,6 +154,10 @@ class FeatureTests(unittest.TestCase):
             for profile in ('full', 'controls'):
                 generated, report, _ = builder.build(raw, profile)
                 self.assertTrue(report['capabilities'] & TREASURE_FIND_CAPABILITY)
+                target = version['controlsTarget'] if profile == 'controls' else {
+                    'length': version['targetPlainLength'], 'sha256': version['targetPlainSha256']}
+                self.assertEqual((report['outputPlainLength'], report['outputPlainSha256']),
+                                 (target['length'], target['sha256']), (version['id'], profile))
                 code = zlib.decompress(generated[16:])[16:16 + report['newCodeLength']]
                 self.assertEqual(code[getter:getter+26], original_code[getter:getter+26],
                                  'Shared getter must retain its natural aggregation/read/save behavior')

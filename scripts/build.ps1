@@ -15,11 +15,24 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
 try {
+    if ($Publish -and -not $Bridge) { throw '-Publish requires -Bridge in the same invocation to build and verify fresh full components.' }
     if (($Bridge -or $Controls) -and (-not $SourceAin -or -not (Test-Path -LiteralPath $SourceAin -PathType Leaf))) {
         throw '-Bridge/-Controls requires -SourceAin pointing to the original supported Rance10.ain.'
     }
     if ($CompatibilityAin -and -not $Bridge) { throw '-CompatibilityAin requires -Bridge.' }
     $versions = Get-Content -LiteralPath src/R10.Core/Memory/GameVersions.json -Raw | ConvertFrom-Json
+    if ($Bridge -or $Controls) {
+        $sourceAins = @($SourceAin) + @($CompatibilityAin | Where-Object { $_ })
+        $versionInputs = [ordered]@{}
+        foreach ($source in $sourceAins) {
+            $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+            $gameVersion = $versions | Where-Object sourceSha256 -EQ $sourceHash
+            if (-not $gameVersion -or $versionInputs.Contains($gameVersion.id)) { throw "Unsupported or duplicate AIN: $source" }
+            $versionInputs[$gameVersion.id] = $source
+        }
+        if ($Controls -and $versionInputs['bugfix'] -ne $SourceAin) { throw '-Controls requires the original Chinese BugFix AIN as -SourceAin.' }
+        if ($Publish -and $versionInputs.Count -ne $versions.Count) { throw '-Publish requires all supported AINs in this build.' }
+    }
     & "$repoRoot/tests/test-player-package-profiles.ps1" -Versions $versions
     & $DotNetPath build R10Trainer.slnx -c $Configuration --nologo
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
@@ -36,27 +49,30 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Native bridge helper publish failed.' }
         & "$repoRoot/artifacts/bridge-native-test/R10.NativeBridge.Tests.exe" "$repoRoot/artifacts/bridge-native/R10Bridge.dll"
         if ($LASTEXITCODE -ne 0) { throw 'Native bridge helper verification failed.' }
-        & $PythonPath -B scripts/bridge/test_build_instrumented_ain.py --source $SourceAin
-        if ($LASTEXITCODE -ne 0) { throw 'AIN offline verification failed.' }
-        & $PythonPath -B scripts/bridge/test_cards_ain.py --source $SourceAin
-        if ($LASTEXITCODE -ne 0) { throw 'Card filter verification failed.' }
+        $primaryAin = $versionInputs['bugfix'] ?? $SourceAin
+        if ($versionInputs.Contains('bugfix')) {
+            & $PythonPath -B scripts/bridge/test_build_instrumented_ain.py --source $primaryAin
+            if ($LASTEXITCODE -ne 0) { throw 'AIN offline verification failed.' }
+            & $PythonPath -B scripts/bridge/test_cards_ain.py --source $primaryAin
+            if ($LASTEXITCODE -ne 0) { throw 'Card filter verification failed.' }
+        } else {
+            Write-Output 'SKIP BugFix-specific wrapper, card and CODE fixtures: no BugFix AIN supplied.'
+        }
         & $PythonPath -B scripts/bridge/test_data_ain.py --source $SourceAin
         if ($LASTEXITCODE -ne 0) { throw "Data AIN checks failed." }
-        $featureArguments = @('--source', $SourceAin)
-        foreach ($source in $CompatibilityAin) { $featureArguments += @('--compatibility-source', $source) }
+        $featureArguments = @('--source', $primaryAin)
+        foreach ($source in $sourceAins) {
+            if ($source -ne $primaryAin) { $featureArguments += @('--compatibility-source', $source) }
+        }
         & $PythonPath -B scripts/bridge/test_feature_ain.py @featureArguments
         if ($LASTEXITCODE -ne 0) { throw 'Component feature branch verification failed.' }
         & $PythonPath -B scripts/bridge/test_prepare_sandbox.py
         if ($LASTEXITCODE -ne 0) { throw 'Sandbox preparation verification failed.' }
-        $sourceAins = @($SourceAin) + @($CompatibilityAin | Where-Object { $_ })
         $recipeArguments = @()
         $roundtripArguments = @()
-        $seen = @{}
-        foreach ($source in $sourceAins) {
-            $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
-            $gameVersion = $versions | Where-Object sourceSha256 -EQ $sourceHash
-            if (-not $gameVersion -or $seen.ContainsKey($sourceHash)) { throw "Unsupported or duplicate AIN: $source" }
-            $seen[$sourceHash] = $true
+        foreach ($gameVersion in $versions) {
+            if (-not $versionInputs.Contains($gameVersion.id)) { continue }
+            $source = $versionInputs[$gameVersion.id]
             $output = if ($gameVersion.id -eq 'bugfix') { 'artifacts/bridge/full' } else { "artifacts/bridge/full-compatibility/$($gameVersion.id)" }
             $ainArguments = @('-B', 'scripts/bridge/build_instrumented_ain.py', '--source', $source, '--profile', 'full',
                 '--output-dir', $output, '--dll-sha256', $fullDllSha256)
@@ -68,8 +84,11 @@ try {
         }
         & $PythonPath -B scripts/bridge/export_portable_patch.py @recipeArguments --dll artifacts/bridge-native/R10Bridge.dll --output-dir artifacts/bridge/portable
         if ($LASTEXITCODE -ne 0) { throw 'Portable HP patch export failed.' }
-        & $DotNetPath run --project tests/R10.Tests -c $Configuration --no-build -- --bridge-ain artifacts/bridge/full/Rance10.ain
-        if ($LASTEXITCODE -ne 0) { throw 'Instrumented AIN compatibility verification failed.' }
+        $verifiedPatchHash = (Get-FileHash -LiteralPath artifacts/bridge/portable/hp-patch.json).Hash
+        if ($versionInputs.Contains('bugfix')) {
+            & $DotNetPath run --project tests/R10.Tests -c $Configuration --no-build -- --bridge-ain artifacts/bridge/full/Rance10.ain
+            if ($LASTEXITCODE -ne 0) { throw 'Instrumented AIN compatibility verification failed.' }
+        }
         & $DotNetPath run --project tests/R10.Install.Tests -c $Configuration --no-build -- @roundtripArguments --patch artifacts/bridge/portable/hp-patch.json --dll artifacts/bridge-native/R10Bridge.dll
         if ($LASTEXITCODE -ne 0) { throw 'Portable HP real-file roundtrip verification failed.' }
     }
@@ -96,7 +115,7 @@ try {
     }
     if ($Publish) {
         if (-not (Test-Path -LiteralPath artifacts/bridge/portable/hp-patch.json) -or -not (Test-Path -LiteralPath artifacts/bridge-native/R10Bridge.dll)) {
-            throw 'The user package requires the HP component. Build with -Bridge -SourceAin first.'
+            throw 'The freshly built full component is missing.'
         }
         $portableIdentity = Get-Content -LiteralPath artifacts/bridge/portable/hp-patch.json -Raw | ConvertFrom-Json
         $bridgeDllHash = (Get-FileHash -LiteralPath artifacts/bridge-native/R10Bridge.dll -Algorithm SHA256).Hash
@@ -104,9 +123,11 @@ try {
         $appProject = [xml](Get-Content -LiteralPath src/R10.App/R10.App.csproj -Raw)
         $version = [string]$appProject.Project.PropertyGroup.Version
         if ($version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid package version.' }
-        $publishDirectory = Join-Path $repoRoot "artifacts/R10Trainer-v$version-win-x86"
-        # Build the distributable in its own versioned directory. MCP stays in R10Developer.
-        if (Test-Path -LiteralPath (Join-Path $publishDirectory 'mcp')) { throw 'User package contains a developer MCP folder; choose a clean output directory.' }
+        $packageName = "R10Trainer-v$version-win-x86"
+        $standardDirectory = Join-Path $repoRoot "artifacts/$packageName"
+        $stagingRoot = Join-Path $repoRoot "artifacts/player-builds/$([Guid]::NewGuid().ToString('N'))"
+        $publishDirectory = Join-Path $stagingRoot $packageName
+        New-Item -ItemType Directory -Path $publishDirectory -ErrorAction Stop | Out-Null
         & $DotNetPath publish tests/R10.Tests -c $Configuration -r win-x86 --self-contained true -o artifacts/verification --nologo
         if ($LASTEXITCODE -ne 0) { throw 'Test publish failed.' }
         & "$repoRoot/artifacts/verification/R10.Tests.exe" --native
@@ -117,8 +138,12 @@ try {
         New-Item -ItemType Directory -Path $bridgePackage -Force | Out-Null
         Copy-Item -LiteralPath artifacts/bridge-native/R10Bridge.dll -Destination "$bridgePackage/R10Bridge.dll" -Force
         Copy-Item -LiteralPath artifacts/bridge/portable/hp-patch.json -Destination "$bridgePackage/hp-patch.json" -Force
+        if ($bridgeDllHash -ne $fullDllSha256 -or (Get-FileHash -LiteralPath "$bridgePackage/R10Bridge.dll").Hash -ne $fullDllSha256 -or
+            (Get-FileHash -LiteralPath "$bridgePackage/hp-patch.json").Hash -ne $verifiedPatchHash) {
+            throw 'Packaged component changed after the full build or patch export.'
+        }
         $primaryIdentity = $profileIdentities | Where-Object { $_.id -eq 'bugfix' }
-        $bridgeIdentity = [ordered]@{ dllSha256=$bridgeDllHash; patchSha256=(Get-FileHash -LiteralPath "$bridgePackage/hp-patch.json" -Algorithm SHA256).Hash; ainPlainSha256=$primaryIdentity.ainPlainSha256; originalAinSha256=$primaryIdentity.originalAinSha256; profiles=$profileIdentities }
+        $bridgeIdentity = [ordered]@{ dllSha256=$bridgeDllHash; patchSha256=$verifiedPatchHash; ainPlainSha256=$primaryIdentity.ainPlainSha256; originalAinSha256=$primaryIdentity.originalAinSha256; profiles=$profileIdentities }
         $assets = Get-Content -LiteralPath src/R10.App/obj/project.assets.json -Raw | ConvertFrom-Json
         $runtimeConfig = Get-Content -LiteralPath "$publishDirectory/R10Trainer.runtimeconfig.json" -Raw | ConvertFrom-Json
         New-Item -ItemType Directory -Path "$publishDirectory/licenses" -Force | Out-Null
@@ -146,9 +171,25 @@ try {
         $metadata | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$publishDirectory/build-info.json" -Encoding utf8
         Copy-Item -LiteralPath README.md -Destination "$publishDirectory/README.md" -Force
         Copy-Item -LiteralPath LICENSE -Destination "$publishDirectory/LICENSE" -Force
-        $gameFiles = @(Get-ChildItem -LiteralPath $publishDirectory -Recurse -File | Where-Object { $_.Extension -in @('.ain', '.afa', '.asd', '.vsf', '.qnt') -or $_.Name -in @('Rance10.exe', 'AliceStart.ini', 'R10.Mcp.exe', 'R10.Mcp.dll', 'settings.json') })
-        if ($gameFiles.Count -ne 0) { throw 'Publish directory contains game data or saves; refusing to create a package.' }
-        Compress-Archive -LiteralPath $publishDirectory -DestinationPath "$publishDirectory.zip" -Force
+        $unexpected = @(Get-ChildItem -LiteralPath $publishDirectory -Recurse -Force -File | Where-Object {
+            $_.Extension -in @('.ain', '.afa', '.asd', '.vsf', '.qnt', '.original', '.installed') -or
+            $_.Name -in @('Rance10.exe', 'AliceStart.ini', 'settings.json', 'demo-settings.json', 'bridge-sandbox.json') -or
+            $_.Name -like 'R10.Mcp.*'
+        })
+        if ($unexpected.Count) { throw 'Unexpected game, backup, settings or developer file in the player package.' }
+        Compress-Archive -LiteralPath $publishDirectory -DestinationPath "$publishDirectory.zip"
+        $archive = "$standardDirectory.zip"
+        if (Test-Path -LiteralPath $archive) {
+            [IO.File]::Replace("$publishDirectory.zip", $archive, "$stagingRoot/$packageName.previous.zip")
+        } else {
+            [IO.File]::Move("$publishDirectory.zip", $archive)
+        }
+        if (-not (Test-Path -LiteralPath $standardDirectory)) {
+            [IO.Directory]::Move($publishDirectory, $standardDirectory)
+            $publishDirectory = $standardDirectory
+        }
+        Write-Output "Player package directory: $publishDirectory"
+        Write-Output "Player package archive: $archive"
     }
 }
 finally { Pop-Location }

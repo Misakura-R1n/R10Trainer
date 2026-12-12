@@ -17,6 +17,7 @@ $profiles = foreach ($recipe in $recipes) {
         throw 'Component recipe, game identity or DLL mismatch. Rebuild with -Bridge.'
     }
     if ($seen.ContainsKey($matched.id)) { throw "Duplicate player package profile: $($matched.id)" }
+    if ($recipe.edits -isnot [array] -or $recipe.edits.Count -eq 0) { throw "Missing component edits: $($matched.id)" }
     $seen[$matched.id] = $true
     [ordered]@{ id=$matched.id; exeSha256=$matched.exeSha256; originalAinSha256=$matched.sourceSha256; ainPlainSha256=$matched.targetPlainSha256 }
 }

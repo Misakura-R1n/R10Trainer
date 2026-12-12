@@ -11,6 +11,7 @@ $recipes = @(foreach ($version in $Versions) {
         targetPlainLength = $version.targetPlainLength
         exeSha256 = $version.exeSha256
         dllSha256 = $dllHash
+        edits = @(@{ offset = 0; remove = 1; data = 'AA==' })
     }
 })
 function Assert-Rejected($identity, [string]$reason) {
@@ -26,6 +27,10 @@ if (Compare-Object $Versions.id $complete.id) { throw 'Player package manifest d
 Assert-Rejected $recipes[0] "Missing profiles: $($Versions[1].id)"
 Assert-Rejected @{ schema = 2; profiles = @() } 'Missing profiles'
 Assert-Rejected @{ schema = 2; profiles = $recipes + $recipes[0] } 'Duplicate player package profile'
+$savedEdits = $recipes[0].edits
+$recipes[0].edits = @()
+Assert-Rejected @{ schema = 2; profiles = $recipes } 'Missing component edits'
+$recipes[0].edits = $savedEdits
 $recipes[0].dllSha256 = 'B' * 64
 Assert-Rejected @{ schema = 2; profiles = $recipes } 'DLL mismatch'
-Write-Output 'PASS player package profiles: complete manifest, single recipe, empty list, duplicate and DLL mismatch'
+Write-Output 'PASS player package profiles: complete manifest, single recipe, empty list, duplicate, empty edits and DLL mismatch'
