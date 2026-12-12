@@ -314,7 +314,9 @@ class ControlVm(WrapperVm):
         return super().tick(marker, a, b)
 
     def control(self, op, a, b):
-        if op == 0: return self.action
+        if op == 0:
+            assert a in (2, 3, 4)
+            return self.action if self.action == a else 0
         if op == 1: return self.arg
         if op == 2: return self.arg2
         if op == 4: return int(self.enabled and a == self.selector)
@@ -380,6 +382,14 @@ class ControlBuildTests(unittest.TestCase):
         self.assertEqual(vm.events, [("exists",5005),("ack",1),("reset_load",5005)])
         vm = self.vm(2); vm.exists = False; vm.invoke("R10Bridge_ControlPump")
         self.assertEqual(vm.events, [("exists",1),("ack",0)])
+
+    def test_dispatchers_ignore_other_kinds(self):
+        for action, pump, args in ((2, "SceneBattle@R10BridgeUpdate", (16,16)),
+                                   (3, "R10Bridge_ControlPump", ()), (4, "R10Bridge_ControlPump", ())):
+            vm = self.vm(action)
+            vm.invoke(pump, args)
+            self.assertEqual(vm.action, action)
+            self.assertFalse(any(e[0] == "ack" for e in vm.events))
 
 
 class BuildTests(unittest.TestCase):

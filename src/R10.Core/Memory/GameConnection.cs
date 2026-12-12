@@ -16,7 +16,7 @@ public sealed class GameConnection : IDisposable
     public static readonly string SupportedBridgeAinPlainHash = GameVersions.BugFix.TargetPlainSha256;
     public static readonly string SupportedBridgeAinFingerprint = GameVersions.BugFix.BridgeFingerprint;
     public static readonly int SupportedBridgeAinPlainLength = GameVersions.BugFix.TargetPlainLength;
-    public const uint SupportedBridgeCodeLength = 14586300;
+    public const uint SupportedBridgeCodeLength = 14586428;
     private static readonly (string ExeSha256, int Length, string Fingerprint)[] BridgeAinIdentities =
         [.. GameVersions.All.SelectMany(version => version.PreviousTargets
             .Select(target => (version.ExeSha256, target.Length, target.Fingerprint))
@@ -103,12 +103,12 @@ public sealed class GameConnection : IDisposable
     private static bool Matches(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
     internal static bool IsBridgeAinFingerprint(string fingerprint) =>
         BridgeAinIdentities.Any(item => Matches(item.Fingerprint, fingerprint));
-    public static string ReadAinFingerprint(string path, bool allowBridge = true)
+    public static string ReadAinFingerprint(string path, bool allowBridge = true, bool controls = false)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        return ReadAinFingerprint(stream, allowBridge);
+        return ReadAinFingerprint(stream, allowBridge, controls);
     }
-    private static string ReadAinFingerprint(Stream stream, bool allowBridge)
+    private static string ReadAinFingerprint(Stream stream, bool allowBridge, bool controls = false)
     {
         stream.Position = 0;
         if (stream.Length > 64 * 1024 * 1024) return "unsupported-size";
@@ -118,8 +118,12 @@ public sealed class GameConnection : IDisposable
         Span<byte> header = stackalloc byte[16];
         stream.ReadExactly(header);
         int plainLength = BinaryPrimitives.ReadInt32LittleEndian(header[8..12]);
+        bool KnownTarget(string? fingerprint) => controls
+            ? GameVersions.All.Any(version => version.ControlsTarget is { } target &&
+                target.Length == plainLength && (fingerprint is null || target.Fingerprint == fingerprint))
+            : BridgeAinIdentities.Any(item => item.Length == plainLength && (fingerprint is null || item.Fingerprint == fingerprint));
         if (!header[..8].SequenceEqual("AI2\0\0\0\0\0"u8) ||
-            !BridgeAinIdentities.Any(item => item.Length == plainLength) ||
+            !KnownTarget(null) ||
             BinaryPrimitives.ReadUInt32LittleEndian(header[12..16]) != stream.Length - 16) { stream.Position = 0; return compressedHash; }
         try
         {
@@ -135,7 +139,7 @@ public sealed class GameConnection : IDisposable
             }
             if (total != plainLength) return compressedHash;
             string fingerprint = "bridge-v1:" + Convert.ToHexString(hash.GetHashAndReset());
-            return BridgeAinIdentities.Any(item => item.Length == plainLength && item.Fingerprint == fingerprint) ? fingerprint : compressedHash;
+            return KnownTarget(fingerprint) ? fingerprint : compressedHash;
         }
         catch (InvalidDataException) { return compressedHash; }
         finally { stream.Position = 0; }

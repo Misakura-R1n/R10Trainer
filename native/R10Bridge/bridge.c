@@ -58,6 +58,11 @@ typedef struct {
     CardRow rows[CARD_CATALOG_SIZE];
     unsigned char owned[CARD_OWNERSHIP_SIZE];
 } CardResult;
+enum { FOOD, MEDAL, FRIENDSHIP, UNIT, RESOURCE_COUNT };
+static struct {
+    LONG values[RESOURCE_COUNT], commandId;
+    int active, fields;
+} dataSample;
 typedef struct {
     DWORD pid, gameThreadId, heartbeat, frame, lastTick;
     LONG generation, phase, hpGuard, playerHp, playerHpMax, enemyHp, enemyHpMax;
@@ -66,7 +71,7 @@ typedef struct {
     LONG pendingId, nextId;
     LONG noDuplicateCards, cardBatch, cardBatchEnabled, filteredCards, fallbackCards;
     LONG foodRedraw, autoRedistribute, extraTreasurePick, treasureFind;
-    LONG resourcesFull, dataReady, food, medal, friendship, unit;
+    LONG resourcesFull, dataReady, resources[RESOURCE_COUNT];
     LONG cardReady, cardContext, cardSceneDepth, cardScenesAtLoad, cardResumePending;
     LONG selector, controlEnabled, battleReady; DWORD battleTick;
     LONG battleVmContext, battleTarget, battleContext, battleRules, battleAp, battleApMax, battleRefresh;
@@ -322,8 +327,8 @@ static void respond(const char *input, char *out) {
     p=field(p,",\"cardContext\":",snapshot.cardReady ? snapshot.cardContext : 0);
     p=put(p,snapshot.capabilities & CARD_CAPABILITY ? ",\"cardBatchReadAvailable\":true" : ",\"cardBatchReadAvailable\":false");
     p=put(p,snapshot.capabilities & ITEM_STAR_CAPABILITY ? ",\"itemStarAvailable\":true" : ",\"itemStarAvailable\":false");
-    p=field(p,",\"food\":",snapshot.food); p=field(p,",\"medal\":",snapshot.medal);
-    p=field(p,",\"friendship\":",snapshot.friendship); p=field(p,",\"unit\":",snapshot.unit);
+    p=field(p,",\"food\":",snapshot.resources[FOOD]); p=field(p,",\"medal\":",snapshot.resources[MEDAL]);
+    p=field(p,",\"friendship\":",snapshot.resources[FRIENDSHIP]); p=field(p,",\"unit\":",snapshot.resources[UNIT]);
     p=field(p,",\"filteredCards\":",snapshot.filteredCards); p=field(p,",\"fallbackCards\":",snapshot.fallbackCards);
     p=put(p,snapshot.hpGuard ? ",\"hpGuard\":true" : ",\"hpGuard\":false");
     p=put(p,",\"playerHp\":"); p=snapshot.playerHp < 0 ? put(p,"null") : number(p,snapshot.playerHp);
@@ -404,7 +409,7 @@ int __cdecl Tick(int marker,int a,int b) {
     EnterCriticalSection(&gate);
     state.heartbeat++; state.lastTick=GetTickCount();
     if (marker==0) {
-        state.dataReady=0; state.cardReady=0; state.cardBatch=-1; state.cardBatchEnabled=0; state.scriptVersion=a; state.capabilities=b;
+        state.dataReady=dataSample.active=0; state.cardReady=0; state.cardBatch=-1; state.cardBatchEnabled=0; state.scriptVersion=a; state.capabilities=b;
         resetRewardSelection();
         state.cardSceneDepth=state.cardScenesAtLoad=state.cardResumePending=0;
         state.battleResumePending=0;
@@ -412,7 +417,7 @@ int __cdecl Tick(int marker,int a,int b) {
     }
     else if (marker==1) { state.frame++; if (state.phase==0) state.phase=1; }
     else if (marker==2) {
-        state.dataReady=0; state.cardReady=0;
+        state.dataReady=dataSample.active=0; state.cardReady=0;
         state.cardScenesAtLoad=state.cardSceneDepth;
         state.cardBatch=-1; state.cardBatchEnabled=0;
         resetRewardSelection();
@@ -476,11 +481,19 @@ int __cdecl Control(int op,int a,int b) {
             state.battleReady=1; state.battleTarget=b; state.battleTick=GetTickCount();
         }
     }
-    else if (c && c->state==1 && c->generation==state.generation && state.phase==1 && c->kind>=2 && c->kind<=4) {
-        if (staleBattleAction(c)) {
+    else if (c && (c->state==1 || c->state==EXECUTING) && c->kind>=2 && c->kind<=4) {
+        /* A frame can stall after Tick. Check the deadline at dispatch, before
+           exposing the action. Older scripts probe with a=0 and compare the
+           kind themselves, so never expire between that probe and its reads. */
+        if (c->generation!=state.generation || state.phase!=1 || state.scriptVersion!=1 ||
+            !(state.capabilities & capability(c->kind)) || staleBattleAction(c) ||
+            (c->state==1 && op==0 && GetTickCount()-c->submitted>3000)) {
             c->state=3; state.lastCommandState=c->state; state.pendingId=0;
         }
-        else if (op==0) result=c->kind;
+        else if (op==0 && (!a || a==c->kind)) {
+            if (a) c->state=EXECUTING;
+            result=c->kind;
+        }
         else if (op==1) result=c->argument;
         else if (op==2) result=c->argument2;
         else if (op==3) {
@@ -571,18 +584,28 @@ int __cdecl Data(int op,int a,int b) {
     LONG result=0;
     Command *c=state.pendingId ? &state.commands[state.pendingId % HISTORY] : NULL;
     int ready=state.phase==1 && state.scriptVersion==1 && (state.capabilities & 256);
-    if (op==6) state.dataReady=ready && a;
-    else if (ready) {
-        if (op==7) result=state.resourcesFull;
-        else if (op==10) state.food=a;
-        else if (op==11) state.medal=a;
-        else if (op==12) state.friendship=a;
-        else if (op==13) state.unit=a;
+    /* Data(6,0) starts a sample, not an invalidation. The pipe keeps the last
+       complete snapshot until the game publishes all four values or aborts. */
+    if (!ready || (op==2 && !a)) state.dataReady=dataSample.active=0;
+    else if (op==6 && !a) {
+        dataSample.active=1; dataSample.fields=0;
+        dataSample.commandId=state.pendingId;
+    } else if (op==6) {
+        state.dataReady=dataSample.active && dataSample.fields==(1<<RESOURCE_COUNT)-1;
+        if (state.dataReady) copy(state.resources,dataSample.values,sizeof(state.resources));
+        dataSample.active=0;
+    } else if (op==7) result=state.resourcesFull;
+    else if (dataSample.active && op>=10 && op<10+RESOURCE_COUNT) {
+        dataSample.values[op-10]=a; dataSample.fields|=1<<(op-10);
     }
     if (c && (c->state==1 || c->state==EXECUTING) && (c->kind==8 || c->kind==9)) {
         int valid=ready && c->generation==state.generation && (c->state==EXECUTING || GetTickCount()-c->submitted<=3000);
         if (!valid) { c->state=3; state.lastCommandState=3; state.pendingId=0; }
-        else if (op==0) { c->state=EXECUTING; result=c->kind==9 ? 6 : c->argument; }
+        /* The pump checks kinds in sequence. A request arriving after the
+           first check belongs to the next pump and must stay unclaimed. */
+        else if (op==0 && (!dataSample.active || dataSample.commandId==c->id)) {
+            c->state=EXECUTING; result=c->kind==9 ? 6 : c->argument;
+        }
         else if (op==1 && c->state==EXECUTING) result=c->argument2;
         else if (op==2) {
             c->state=a ? 2 : 3;

@@ -16,7 +16,8 @@ def control(asm, op, a=0, b=0, discard=False):
 
 def install_load_control(add_function):
     def load_pump(asm):
-        control(asm, 0); asm.emit("PUSH", 2); asm.emit("EQUALE"); asm.emit("IFZ", "done")
+        # Pin only a matching action. Keep the comparison for DLLs which ignore a.
+        control(asm, 0, 2); asm.emit("PUSH", 2); asm.emit("EQUALE"); asm.emit("IFZ", "done")
         control(asm, 1); asm.emit("CALLFUNC", 0x7027)  # LocalSave.IsExist
         asm.emit("IFZ", "reject")
         control(asm, 1)  # retain slot on stack before consuming the command
@@ -29,8 +30,8 @@ def install_load_control(add_function):
 
 
 def dispatch_battle_control(asm):
-    control(asm, 0); asm.emit("PUSH", 3); asm.emit("EQUALE"); asm.emit("IFNZ", "end")
-    control(asm, 0); asm.emit("PUSH", 4); asm.emit("EQUALE"); asm.emit("IFZ", "done")
+    control(asm, 0, 3); asm.emit("PUSH", 3); asm.emit("EQUALE"); asm.emit("IFNZ", "end")
+    control(asm, 0, 4); asm.emit("PUSH", 4); asm.emit("EQUALE"); asm.emit("IFZ", "done")
     control(asm, 1); control(asm, 2); asm.emit("CALLFUNC", 0x6BA4)  # same availability helper as card buttons
     asm.emit("IFZ", "reject")
     asm.emit("PUSHSTRUCTPAGE"); asm.emit("PUSH", 0x6141)  # OnClickSkill schedules normal end task

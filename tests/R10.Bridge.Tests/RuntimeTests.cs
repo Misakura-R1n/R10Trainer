@@ -118,7 +118,7 @@ static class RuntimeTests
         await test("resource refill verifies the AIN for each process and can turn off a legacy refill", async () =>
         {
             var client = new RuntimeFixture { State = Ready() with { Capabilities = 59375, DataReady = true } };
-            string fingerprint = "bridge-v1:" + GameVersions.BugFix.PreviousTargets[0].Sha256;
+            string fingerprint = "bridge-v1:" + GameVersions.BugFix.PreviousTargets.First(t => !t.PreservesMedalReward).Sha256;
             int reads = 0;
             var runtime = new BridgeTrainerRuntime(client, () => { reads++; return fingerprint; });
             Check(GameConnection.IsSupportedGameVersion(GameConnection.SupportedExeHash, fingerprint));
@@ -129,15 +129,17 @@ static class RuntimeTests
             Check((await runtime.SetToggleAsync(FeatureId.Resources, false)).Success && !client.State.ResourcesFull);
             Check(reads == 1 && client.FeatureWrites.SequenceEqual(new[] { "resources_full:False" }));
 
+            int supported = 0;
             foreach (var version in GameVersions.All)
+            foreach (var hash in version.PreviousTargets.Where(t => t.PreservesMedalReward).Select(t => t.Sha256).Prepend(version.TargetPlainSha256))
             {
-                fingerprint = "bridge-v1:" + version.TargetPlainSha256;
-                client.State = client.State with { DataReady = true, Session = "fixture:" + version.Id };
+                fingerprint = "bridge-v1:" + hash;
+                client.State = client.State with { DataReady = true, Session = $"fixture:{version.Id}:{++supported}" };
                 Check((await runtime.SetValueAsync(FeatureId.Unit, 50)).Success);
                 Check(runtime.Current.Features[FeatureId.Resources].CanEdit);
                 Check((await runtime.SetToggleAsync(FeatureId.Resources, true)).Success);
             }
-            Check(reads == 1 + GameVersions.All.Count && (await runtime.TryCloseAsync()).Success && !client.State.ResourcesFull);
+            Check(reads == 1 + supported && (await runtime.TryCloseAsync()).Success && !client.State.ResourcesFull);
         });
         await test("typed data uses game readiness, enforces full exclusion, and closes owned full flag", async () =>
         {

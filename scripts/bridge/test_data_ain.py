@@ -12,7 +12,7 @@ class DataVm:
     def __init__(self, code, entry, command=0, value=0, full=False, ready=True, cap=999, null=None):
         self.code, self.pc = code, entry
         self.command, self.value, self.full, self.ready, self.cap = command, value, full, ready, cap
-        self.globals = {0xFE:100, 0x100:200, 0x101:300}
+        self.globals = {0xFE:100, 0x100:200, 0x101:300, 0x103:400, 0x104:500}
         if null is not None: self.globals[null] = -1
         self.values = [1,2,0,50]; self.sample = {}; self.writes = []; self.ack = None; self.data_ready = False
 
@@ -44,6 +44,9 @@ class DataVm:
                 elif method in SETTERS:
                     assert receiver==200; self.values[SETTERS.index(method)]=value; self.writes.append((method,value))
                 elif method==0x6D4C: assert receiver==300; self.writes.append((method,value))
+                elif method in (0x6E2C,0x6C9C):
+                    assert self.ack is None and receiver == (400 if method==0x6E2C else 500)
+                    self.writes.append((method,value))
                 else: raise AssertionError(hex(method))
             elif op==0x5A:
                 assert args==(36,5,-1)
@@ -81,10 +84,18 @@ class DataTests(unittest.TestCase):
             self.assertEqual(vm.ack,1); self.assertTrue(vm.data_ready)
             self.assertEqual(vm.sample[kind-1],value)
 
-    def test_star_delegates_all_four_targets_to_game_bulk_method(self):
+    def test_star_refreshes_cards_and_party_before_acknowledgement(self):
         for value in (10,40,80,200):
             vm=self.vm(command=5,value=value).run()
-            self.assertEqual(vm.writes,[(0x6D4C,value)]); self.assertEqual(vm.ack,1)
+            self.assertEqual(vm.writes,[(0x6D4C,value),(0x6E2C,None),(0x6C9C,None)])
+            self.assertEqual(vm.ack,1)
+
+    def test_missing_refresh_target_blocks_only_star_before_any_mutation(self):
+        for missing in (0x103,0x104):
+            vm=self.vm(command=5,value=80,null=missing).run()
+            self.assertEqual(vm.writes,[]); self.assertEqual(vm.ack,0)
+            vm=self.vm(command=1,value=2,null=missing).run()
+            self.assertEqual(vm.writes,[(SETTERS[0],2)]); self.assertEqual(vm.ack,1)
 
     def test_star_cap_preflight_prevents_partial_change(self):
         vm=self.vm(command=5,value=200,cap=100).run()

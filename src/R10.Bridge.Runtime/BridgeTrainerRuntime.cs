@@ -381,7 +381,7 @@ public sealed class BridgeTrainerRuntime : ITrainerRuntime, ICardManagementRunti
             try
             {
                 string fingerprint = _readAinFingerprint();
-                _refillPreservesMedalReward = GameVersions.All.Any(version => version.BridgeFingerprint == fingerprint);
+                _refillPreservesMedalReward = GameVersions.PreservesMedalReward(fingerprint);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
             _refillSession = state.Session;

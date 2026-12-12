@@ -62,7 +62,8 @@ internal static class Program
         Check(control(4,123,0)==1 && control(4,124,0)==0, "selector identity guards control availability");
         var skill=Request(Action(4,3,1)).GetProperty("id").GetInt32();
         tick(1,16,16);
-        Check(control(0,0,0)==4 && control(1,0,0)==3 && control(2,0,0)==1, "pump leaves semantic command for script dispatcher");
+        Check(control(0,2,0)==0 && control(0,3,0)==0 && control(0,4,0)==4 && control(1,0,0)==3 && control(2,0,0)==1,
+            "only the matching dispatcher claims the skill");
         Check(Task.Run(()=>control(3,1,0)).GetAwaiter().GetResult()==0 && control(0,0,0)==4, "background thread cannot consume action");
         Check(Request(Action(2,5005)).GetProperty("error").GetString()=="command_pending", "one pending action prevents overlapping submission");
         control(3,0,0);
@@ -94,6 +95,22 @@ internal static class Program
         Check(!Request(Action(4,7,0,3)).GetProperty("ok").GetBoolean() && !Request(Action(2,9999,0,3)).GetProperty("ok").GetBoolean(), "semantic argument bounds enforced natively");
         var expiry=Request(Action(2,5005,0,3)).GetProperty("id").GetInt32(); Thread.Sleep(3050); tick(1,16,16);
         Check(Request($"{{\"op\":\"get_command_result\",\"id\":{expiry}}}").GetProperty("state").GetString()=="rejected", "unconsumed action expires without later execution");
+        int delayed=Request(Action(2,5005,0,3)).GetProperty("id").GetInt32();
+        tick(1,16,16);
+        Check(control(0,3,0)==0, "a battle probe cannot pin a load");
+        Thread.Sleep(3050); // No Tick between the stall and the first matching dispatcher.
+        Check(control(0,2,0)==0 && control(1,0,0)==0 &&
+            Request(JsonSerializer.Serialize(new {op="get_command_result",id=delayed})).GetProperty("state").GetString()=="rejected",
+            "a load cannot start after the queue deadline within a frame");
+        tick(1,16,16);
+        int dispatching=Request(Action(2,5005,0,3)).GetProperty("id").GetInt32();
+        Check(control(0,2,0)==2, "the matching load dispatcher claims the request");
+        Thread.Sleep(3050);
+        tick(1,16,16);
+        Check(control(1,0,0)==5005, "a claimed load retains the original slot across the deadline");
+        control(3,1,0);
+        Check(Request(JsonSerializer.Serialize(new {op="get_command_result",id=dispatching})).GetProperty("state").GetString()=="applied",
+            "the dispatcher acknowledges the original request");
         var cards=Marshal.GetDelegateForFunctionPointer<Call>(NativeLibrary.GetExport(dll,"Cards"));
         string CardsRequest(bool enable,int gen=3) => JsonSerializer.Serialize(new { op="set_feature",feature="no_duplicate_cards",enabled=enable,generation=gen });
         Check(Request(CardsRequest(true)).GetProperty("error").GetString()=="script_hook_unavailable","old script rejects card feature");
@@ -179,7 +196,7 @@ internal static class Program
         Check(Request(SetValue("food",3)).GetProperty("error").GetString()=="script_hook_unavailable","old script rejects typed values");
         tick(0,1,511); tick(1,16,16);
         Check(Request(SetValue("food",3)).GetProperty("error").GetString()=="data_not_ready","title data is unavailable");
-        data(6,1,0);
+        TestResourceSnapshots(data, SetValue("food",3));
         foreach(var invalid in new[] {SetValue("food",4),SetValue("unit",1000),SetValue("star",99),SetValue("unknown",1)})
             Check(!Request(invalid).GetProperty("ok").GetBoolean(),"typed bounds enforced in native parser");
         int typed=Request(SetValue("food",3)).GetProperty("id").GetInt32(); tick(1,16,16);
@@ -223,6 +240,40 @@ internal static class Program
         TestResumeBattleFeatures(battle);
         Console.WriteLine($"{checks-failed} passed, {failed} failed native helper checks; simulation=true; this is not a game compatibility test.");
         return failed==0 ? 0 : 1;
+    }
+
+    private static void TestResourceSnapshots(Call data, string setFood)
+    {
+        JsonElement Snapshot() => Request("{\"op\":\"get_state\"}");
+        void Finish(int food, int medal, int friendship, int unit)
+        {
+            data(10,food,0); data(11,medal,0); data(12,friendship,0); data(13,unit,0); data(6,1,0);
+        }
+        data(6,0,0); Finish(1,2,0,50);
+        data(6,0,0);
+        Check(data(0,0,0)==0 && Snapshot().GetProperty("dataReady").GetBoolean(), "beginning a frame retains the last sample");
+        int queued=Request(setFood).GetProperty("id").GetInt32();
+        Check(data(0,0,0)==0, "a request arriving between kind checks waits for the next pump");
+        data(10,2,0); data(11,1,0);
+        var before=Snapshot();
+        Check(before.GetProperty("dataReady").GetBoolean() && before.GetProperty("food").GetInt32()==1 &&
+            before.GetProperty("medal").GetInt32()==2, "readers cannot observe part of a resource update");
+        data(12,3,0); data(13,60,0); data(6,1,0);
+        var after=Snapshot();
+        Check(after.GetProperty("dataReady").GetBoolean() && after.GetProperty("food").GetInt32()==2 &&
+            after.GetProperty("medal").GetInt32()==1 && after.GetProperty("friendship").GetInt32()==3 &&
+            after.GetProperty("unit").GetInt32()==60, "the completed sample publishes all four values together");
+        data(6,0,0);
+        Check(data(0,0,0)==1 && data(1,0,0)==3, "a request submitted mid-sample is claimed in the next pump");
+        data(2,1,0); Finish(3,1,3,60);
+        Check(Request(JsonSerializer.Serialize(new {op="get_command_result",id=queued})).GetProperty("state").GetString()=="applied",
+            "the queued request completes under its original ID");
+        data(6,0,0); data(2,0,0);
+        Check(!Snapshot().GetProperty("dataReady").GetBoolean() && Request(setFood).GetProperty("error").GetString()=="data_not_ready",
+            "an invalid game context clears readiness even without a pending request");
+        data(6,0,0); data(10,2,0); data(6,1,0);
+        Check(!Snapshot().GetProperty("dataReady").GetBoolean(), "a partial sample cannot restore readiness");
+        data(6,0,0); Finish(3,1,3,60);
     }
 
     private static void TestCardManagement(Call edit)

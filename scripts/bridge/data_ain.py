@@ -11,6 +11,8 @@ def data(asm, op, a=0, b=0, discard=False):
 
 
 def install_data(add_function):
+    labels = {}
+
     def pump(asm):
         data(asm, 6, 0, discard=True)
         for global_id in (0xFE, 0x100, 0x101):
@@ -27,7 +29,11 @@ def install_data(add_function):
         data(asm, 0); asm.emit("PUSH", 5); asm.emit("EQUALE"); asm.emit("IFZ", "full")
         # Preflight the game's configured cap before the bulk call can change any character.
         data(asm, 1); asm.emit("CALLFUNC", 0x6D43); asm.emit("LTE"); asm.emit("IFZ", "invalid")
-        asm.global_ref(0x101); asm.emit("PUSH", 0x6D4C); data(asm, 1); asm.emit("CALLMETHOD", 1)
+        asm.global_ref(0x101); asm.emit("PUSH", 0x6D4C); data(asm, 1)
+        # A six-byte jump replaces CALLMETHOD in place. Link it to the appended
+        # continuation once all previous function and saved return PCs are fixed.
+        asm.label("star_call"); asm.emit("JUMP", "invalid")
+        asm.label("star_done")
         data(asm, 2, 1, discard=True); asm.emit("JUMP", "maintain")
         asm.label("full")
         data(asm, 0); asm.emit("PUSH", 6); asm.emit("EQUALE"); asm.emit("IFZ", "maintain")
@@ -47,7 +53,32 @@ def install_data(add_function):
         data(asm, 6, 1, discard=True); asm.emit("RETURN")
         asm.label("invalid")
         data(asm, 2, 0, discard=True); asm.emit("RETURN")
-    return add_function("R10Bridge_DataPump", 0, [], pump)
+        labels.update(asm.labels)
+    return add_function("R10Bridge_DataPump", 0, [], pump), labels
+
+
+def install_star_refresh(add_function, labels, functions, require):
+    for target, name, args in ((0x6D4C, b"CharacterCollection@SetDebugStarAll", 1),
+                               (0x6E2C, b"PlayerCardCollection@ClearStatusCache", 0),
+                               (0x6C9C, b"Party@RecalcStatus", 0)):
+        method = functions[target]
+        require(method["name"] == name and method["args"] == args and method["returnType"][0] == 0,
+                "Unexpected star update method signature")
+
+    def refresh(asm):
+        # The receiver, method and star value are on the DataPump stack. Check
+        # both refresh targets before mutating characters, then follow ApplyStatus.
+        for global_id in (0x103, 0x104):
+            asm.global_ref(global_id); asm.emit("PUSH", -1); asm.emit("EQUALE"); asm.emit("IFNZ", "missing")
+        asm.emit("CALLMETHOD", 1)
+        asm.global_get(0x103, 0x6E2C)
+        asm.global_get(0x104, 0x6C9C)
+        asm.emit("JUMP", labels["star_done"])
+        asm.label("missing")
+        for _ in range(3): asm.emit("POP")
+        asm.emit("JUMP", labels["invalid"])
+
+    return add_function("R10Bridge_StarRefreshContinuation", 0, [], refresh)
 
 
 def install_resource_hud(add_function, replace_code, instruction, functions):

@@ -396,8 +396,8 @@ def build(raw: bytes, profile: str = "heartbeat") -> tuple[bytes, dict, str]:
         require(selector["name"] == b"SceneGetCard@0" and selector["args"] == 4 and
                 code[entry - 6:entry] == instruction("FUNC", 0x6041), "Unexpected card selector constructor")
         install_extra_treasure_pick(add_function, replace_code, instruction, entry, layout.has_extra_treasure_bonus)
-        from data_ain import install_data
-        hooks[1]["data"] = install_data(add_function)
+        from data_ain import install_data, install_star_refresh
+        hooks[1]["data"], data_labels = install_data(add_function)
         from card_management_ain import install_card_management, install_card_resume_pump, install_card_scene_guards, install_item_star
         install_card_scene_guards(add_function, replace_code, instruction, at)
         hooks[1]["cardManagement"] = install_card_management(add_function, sections["STR0"], encoding)
@@ -462,6 +462,9 @@ def build(raw: bytes, profile: str = "heartbeat") -> tuple[bytes, dict, str]:
         install_treasure_find(add_function, replace_code, instruction, at)
         from data_ain import install_resource_hud
         install_resource_hud(add_function, replace_code, instruction, functions)
+        star_refresh = install_star_refresh(add_function, data_labels, functions, require)
+        replace_added_target(hooks[1]["data"], data_labels["star_call"], "JUMP", data_labels["invalid"],
+                             add_function.entries[star_refresh], "refresh card and party status before acknowledging stars")
     extended.extend(instruction("FUNC", 0))
     struct.pack_into("<i", func, functions[0]["addressOffset"], len(extended))
     struct.pack_into("<i", func, 4, len(functions) + len(added_functions))
