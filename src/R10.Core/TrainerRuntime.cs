@@ -19,7 +19,7 @@ public sealed class TrainerRuntime : ITrainerRuntime, IGameLoadObserver
     private readonly GameLoadFence _loadFence;
     private readonly DataWriteFaults _dataWriteFaults;
     private readonly IReadOnlySet<FeatureId>? _skippedValues;
-    private long _loadRevision;
+    private long _loadRevision, _sampleRevision = -1;
     private readonly object _closeGate = new();
     private readonly SemaphoreSlim _wake = new(0, 1);
     private TaskCompletionSource<OperationResult>? _closeCompletion;
@@ -64,11 +64,15 @@ public sealed class TrainerRuntime : ITrainerRuntime, IGameLoadObserver
         _waitForWork = waitForWork ?? WaitForWorkAsync;
     }
     public void ObserveGameLoad(GameLoadEpoch? epoch) => _loadFence.Update(epoch);
+    internal bool IsCurrentSample(TrainerSnapshot sample, GameLoadEpoch? observed) =>
+        sample.ProcessId is { } pid && _loadFence.IsCurrentSample(pid, sample.DataRevision, observed);
     private void ObserveLoadRevision()
     {
         long revision=_loadFence.Revision;
         if (revision==_loadRevision) return;
         _loadRevision=revision;
+        ClearValues();
+        _nextSlow=0;
         Suspend();
         foreach (var id in new[] { FeatureId.Turn, FeatureId.DeathRate, FeatureId.Army })
         {
@@ -103,11 +107,20 @@ public sealed class TrainerRuntime : ITrainerRuntime, IGameLoadObserver
                 throw new InvalidOperationException("请先关闭资源全满，再单独修改此数值。");
             _data!.WriteValue(id, value, contextValid);
             if (_lockRequested.GetValueOrDefault(id)) _locks[id] = _data.CaptureLock(id, contextValid);
-            _values = _data.ReadValues(_skippedValues);
+            SampleValues();
         }));
     }
-    public Task<OperationResult> SetToggleAsync(FeatureId id, bool enabled) => Queue(() => Execute(id, () =>
+    // A toggle can span loads in one game, but must never follow a reconnect (even with a reused PID).
+    internal Func<Task<OperationResult>> PrepareToggle(FeatureId id, bool enabled)
     {
+        var connection = Volatile.Read(ref _connection);
+        return () => SetToggleAsync(id, enabled, connection);
+    }
+    public Task<OperationResult> SetToggleAsync(FeatureId id, bool enabled) =>
+        SetToggleAsync(id, enabled, Volatile.Read(ref _connection));
+    private Task<OperationResult> SetToggleAsync(FeatureId id, bool enabled, GameConnection? connection) => Queue(() => Execute(id, () =>
+    {
+        if (!ReferenceEquals(connection, _connection)) throw new InvalidOperationException("游戏进程已变化，请重新操作。");
         if (FeatureCatalog.Get(id).Kind != FeatureKind.Toggle) throw new ArgumentException("此功能不是开关。");
         if (id is FeatureId.Redraw or FeatureId.Redistribute)
         {
@@ -257,9 +270,9 @@ public sealed class TrainerRuntime : ITrainerRuntime, IGameLoadObserver
             {
                 foreach (var id in new[] { FeatureId.Resources, FeatureId.War }) Maintain(id);
                 foreach (var id in new[] { FeatureId.Turn, FeatureId.DeathRate, FeatureId.Army }) MaintainLock(id);
-                _values = _data!.ReadValues(_skippedValues); SynchronizeEngine();
+                SampleValues(); SynchronizeEngine();
             }
-            else _values = new Dictionary<FeatureId, decimal?>();
+            else ClearValues();
         }
         // Slow maintenance may have blocked since Tick began. Set the next deadline after
         // fast work finishes so a late slice cannot cause adjacent battle-write transactions.
@@ -288,6 +301,17 @@ public sealed class TrainerRuntime : ITrainerRuntime, IGameLoadObserver
             }
             catch (Exception ex) { _error = ex.Message; }
         }
+    }
+    private void SampleValues()
+    {
+        // Use the worker's observed revision. A concurrent load must not relabel these values.
+        _values = _data!.ReadValues(_skippedValues);
+        _sampleRevision = _loadRevision;
+    }
+    private void ClearValues()
+    {
+        _values = new Dictionary<FeatureId, decimal?>();
+        _sampleRevision = -1;
     }
     private bool GameplayReady => _scene?.GameplayReady == true && _stableGame >= 2 &&
         _connection is not null && _loadFence.Allows(_connection.Memory.ProcessId);
@@ -385,7 +409,7 @@ public sealed class TrainerRuntime : ITrainerRuntime, IGameLoadObserver
         connection.Dispose(); _connection = null; _data = null; _patches = null; _scene = null;
         _patchWorkRequested = false;
         _requested.Clear(); _lockRequested.Clear(); _locks.Clear(); _errors.Clear(); Suspend();
-        _values = new Dictionary<FeatureId, decimal?>(); _state = ConnectionState.Searching; _error = null; _dataFault = null;
+        ClearValues(); _state = ConnectionState.Searching; _error = null; _dataFault = null;
     }
     private OperationResult CloseCore()
     {
@@ -420,6 +444,7 @@ public sealed class TrainerRuntime : ITrainerRuntime, IGameLoadObserver
         _publishedLocating = locating; _publishedBattleReady = BattleReady;
         _publishedRedraw = redraw; _publishedRedistribute = redistribute;
         bool gameplayReady = GameplayReady;
+        bool currentValues = gameplayReady && _sampleRevision == _loadFence.Revision;
         var features = new Dictionary<FeatureId, FeatureObservation>();
         foreach (var f in FeatureCatalog.All)
         {
@@ -430,7 +455,7 @@ public sealed class TrainerRuntime : ITrainerRuntime, IGameLoadObserver
             if (patch && patchObservations?.TryGetValue(f.Id, out var p) == true) { requested = p.Requested; active = p.Active; error ??= p.Error; }
             if (!patch && !gameplayReady) active = false;
             if (_state is ConnectionState.Error or ConnectionState.RestorePending or ConnectionState.Closed) active = false;
-            bool canEdit = !_closing && _connection != null && (f.Kind == FeatureKind.Toggle || gameplayReady);
+            bool canEdit = !_closing && _connection != null && (f.Kind == FeatureKind.Toggle || currentValues);
             if (!patch && _dataFault != null) canEdit = false;
             if (FeatureCatalog.RequiresGameComponent(f.Id)) canEdit = false;
             if (f.Id == FeatureId.DeathRate && _scene?.DeathRateWritable != true) canEdit = false;
@@ -439,7 +464,7 @@ public sealed class TrainerRuntime : ITrainerRuntime, IGameLoadObserver
                 ? "四国数值不一致或尚未读到统一值" : null;
             if (patch && requested && !active && _patches?.IsLocating == true)
                 detail = $"正在定位脚本… {_patches.ScanProgress:P0}";
-            features[f.Id] = new(_values.GetValueOrDefault(f.Id), requested, active, canEdit,
+            features[f.Id] = new(currentValues ? _values.GetValueOrDefault(f.Id) : null, requested, active, canEdit,
                 _lockRequested.GetValueOrDefault(f.Id), gameplayReady && _lockActive.GetValueOrDefault(f.Id), error,
                 detail);
         }
@@ -450,7 +475,8 @@ public sealed class TrainerRuntime : ITrainerRuntime, IGameLoadObserver
             ConnectionState.RestorePending => "正在恢复修改", ConnectionState.Error => "连接或读取失败",
             ConnectionState.Closed => "已断开", _ => "等待游戏连接"
         };
-        var snapshot = new TrainerSnapshot(_state, status, _connection?.Memory.ProcessId, false, new ReadOnlyDictionary<FeatureId, FeatureObservation>(features), _error);
+        var snapshot = new TrainerSnapshot(_state, status, _connection?.Memory.ProcessId, false, new ReadOnlyDictionary<FeatureId, FeatureObservation>(features), _error)
+            { DataRevision = _sampleRevision };
         Volatile.Write(ref _current, snapshot);
         if (SnapshotChanged is { } changed)
             foreach (Action<TrainerSnapshot> subscriber in changed.GetInvocationList())

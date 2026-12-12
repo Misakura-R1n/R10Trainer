@@ -2,11 +2,41 @@ using R10.Bridge.Client;
 using R10.Bridge.Runtime;
 using R10.Core;
 using R10.Core.Memory;
+using R10.Tests;
 
 static class RuntimeTests
 {
     public static async Task Run(Func<string, Func<Task>, Task> test)
     {
+        await test("a rejected command publishes the newly observed load before the next poll and cancels old locks", async () =>
+        {
+            var game = new DataFixture();
+            var client = new RuntimeFixture
+            {
+                State = Ready() with { Pid = game.Memory.ProcessId, Capabilities = 495, DataReady = true }
+            };
+            var bridge = new BridgeTrainerRuntime(client);
+            Check((await bridge.SetValueAsync(FeatureId.Food, 1)).Success);
+            var memory = new TrainerRuntime(() => new GameConnection(game.Memory, "fixture.ain"));
+            var runtime = new UnifiedTrainerRuntime(Path.Combine(Path.GetTempPath(), "R10-observation-fixture"),
+                _ => (memory, bridge));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            try
+            {
+                // Deliberately do not start the bridge poller. A subsequent poll must not mask a missed observation.
+                await memory.StartAsync();
+                while (!runtime.Current.Features[FeatureId.Turn].CanEdit) await Task.Delay(10, timeout.Token);
+                Check((await runtime.SetLockAsync(FeatureId.Turn, true)).Success);
+                client.State = client.State with { LoadGeneration = 4 };
+                var rejected = await runtime.SetValueAsync(FeatureId.Food, 2);
+                Check(!rejected.Success && client.ValueWrites.Count == 1 && runtime.Current.LoadEpoch?.Generation == 4);
+                game.Memory.Put(game.Turn + 8, 17);
+                while (runtime.Current.Features[FeatureId.Turn] is not { Value: 17, LockRequested: false })
+                    await Task.Delay(10, timeout.Token);
+                Check(game.Memory.Writes.IsEmpty && game.Memory.Int(game.Turn + 8) == 17);
+            }
+            finally { Check((await runtime.TryCloseAsync()).Success); }
+        });
         await test("treasure discovery requires its component capability and closes the owned toggle", async () =>
         {
             var client = new RuntimeFixture();

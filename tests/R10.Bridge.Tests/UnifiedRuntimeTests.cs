@@ -1,3 +1,4 @@
+using R10.App.ViewModels;
 using R10.Bridge.Runtime;
 using R10.Core;
 using R10.Core.Memory;
@@ -165,6 +166,89 @@ static class UnifiedRuntimeTests
             Check(runtime.Current.Connection == ConnectionState.Ready && runtime.Current.Features[FeatureId.Turn].CanEdit);
             Check((await runtime.TryCloseAsync()).Success);
         });
+        await test("unified hides the previous numeric sample until the new load has been sampled", async () =>
+        {
+            foreach (bool observeLoading in new[] { false, true })
+            {
+                var game = new DataFixture();
+                game.Memory.Put(game.Turn + 8, 22);
+                var epoch = new GameLoadEpoch(game.Memory.ProcessId, "fixture:sample", 1, true);
+                var memory = new TrainerRuntime(() => new GameConnection(game.Memory, "fixture.ain"));
+                var bridge = new Fixture { Current = Snapshot(epoch.ProcessId) with { LoadEpoch = epoch } };
+                var runtime = new UnifiedTrainerRuntime(DirectoryA, _ => (memory, bridge));
+                var turn = new FeatureViewModel(FeatureCatalog.Get(FeatureId.Turn), runtime, _ => { }, _ => Task.FromResult(true));
+                var firstSample = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var release = new ManualResetEventSlim();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+                memory.SnapshotChanged += snapshot =>
+                {
+                    if (snapshot.Features[FeatureId.Turn].Value == 22 && firstSample.TrySetResult())
+                        release.Wait(timeout.Token);
+                };
+                void Display()
+                {
+                    var current = runtime.Current;
+                    turn.Update(current.Features[FeatureId.Turn], false, current);
+                }
+                try
+                {
+                    await runtime.StartAsync();
+                    await firstSample.Task.WaitAsync(timeout.Token);
+                    Display();
+                    Check(turn.Draft == "22" && turn.CanEdit);
+                    turn.Draft = "44";
+                    game.Memory.Put(game.Turn + 8, 7);
+                    var next = epoch with { Generation = 2 };
+                    if (observeLoading)
+                    {
+                        bridge.Publish(Snapshot(epoch.ProcessId, ConnectionState.Loading, false) with { LoadEpoch = next with { Ready = false } });
+                        Display();
+                        Check(turn.Draft == "" && !turn.CanEdit);
+                    }
+                    bridge.Publish(Snapshot(epoch.ProcessId) with { LoadEpoch = next });
+                    Display();
+                    Check(turn.Draft == "" && !turn.ApplyCommand.CanExecute(null));
+                    Check(!(await runtime.SetDisplayedValueAsync(FeatureId.Turn, 22, runtime.Current)).Success);
+                    release.Set();
+                    while (!runtime.Current.Features[FeatureId.Turn].CanEdit) await Task.Delay(10, timeout.Token);
+                    Display();
+                    Check(turn.Draft == "7" && turn.ApplyCommand.CanExecute(null) && game.Memory.Writes.IsEmpty);
+                }
+                finally { release.Set(); Check((await runtime.TryCloseAsync()).Success); }
+            }
+        });
+        await test("queued external toggles cannot follow a game restart even when the PID is reused", async () =>
+        {
+            const int pid = 42;
+            var original = new DataFixture();
+            var restarted = new DataFixture();
+            restarted.Memory.Put(restarted.Turn + 8, 7);
+            bool exited = false;
+            GameConnection Discover(string _) => Volatile.Read(ref exited)
+                ? new(new FixtureProcessMemory(restarted.Memory, pid, 200, () => true), "fixture.ain")
+                : new(new FixtureProcessMemory(original.Memory, pid, 100, () => !Volatile.Read(ref exited)), "fixture.ain");
+            var release = new TaskCompletionSource<OperationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bridge = new Fixture { Toggle = () => release.Task };
+            var runtime = new UnifiedTrainerRuntime(DirectoryA, Discover, _ => bridge);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            try
+            {
+                await runtime.StartAsync();
+                while (!runtime.Current.Features[FeatureId.Turn].CanEdit) await Task.Delay(10, timeout.Token);
+                var blocking = runtime.SetToggleAsync(FeatureId.Hp, true);
+                var queued = new[] { FeatureId.EnemyKill, FeatureId.EnemyNear, FeatureId.War }
+                    .Select(id => runtime.SetToggleAsync(id, true)).ToArray();
+                Check(!blocking.IsCompleted && queued.All(command => !command.IsCompleted));
+                Volatile.Write(ref exited, true);
+                while (runtime.Current.Features[FeatureId.Turn].Value != 7) await Task.Delay(10, timeout.Token);
+                release.SetResult(OperationResult.Ok);
+                Check((await blocking).Success);
+                Check((await Task.WhenAll(queued).WaitAsync(timeout.Token)).All(result => !result.Success));
+                Check(original.Memory.Writes.IsEmpty && restarted.Memory.Writes.IsEmpty);
+                Check((await runtime.SetToggleAsync(FeatureId.War, true)).Success);
+            }
+            finally { release.TrySetResult(OperationResult.Ok); Check((await runtime.TryCloseAsync()).Success); }
+        });
         await test("unified queued values and locks retain the submitted load generation", async () =>
         {
             var fixture = new DataFixture();
@@ -203,6 +287,7 @@ static class UnifiedRuntimeTests
                     fixture.Memory.Int(fixture.Turn + 8) == 7 && !runtime.Current.Features[FeatureId.Turn].LockRequested &&
                     bridge.Writes.SequenceEqual(new[] { "toggle:Hp:True" }));
                 Check(!(await runtime.SetDisplayedValueAsync(FeatureId.Turn, 77, displayed)).Success);
+                while (!runtime.Current.Features[FeatureId.Turn].CanEdit) await Task.Delay(10, timeout.Token);
                 Check((await runtime.SetDisplayedValueAsync(FeatureId.Turn, 8, runtime.Current)).Success && fixture.Memory.Int(fixture.Turn + 8) == 8);
                 Check((await runtime.SetLockAsync(FeatureId.Turn, true)).Success);
                 Check((await runtime.SetValueAsync(FeatureId.Food, 3)).Success && bridge.Expected == next);

@@ -51,6 +51,11 @@ internal sealed class GameLoadFence(Func<long> clock, HashSet<(int Pid, long? Cr
         }
     }
     public bool Allows(int pid) { lock (_observedProcesses) return AllowsCore(pid); }
+    public bool IsCurrentSample(int pid, long revision, GameLoadEpoch? observed)
+    {
+        lock (_observedProcesses)
+            return revision == _revision && observed == _current && AllowsCore(pid);
+    }
     private bool AllowsCore(int pid) => (!_requiresEpoch && _identity is null) ||
         (_current is { Ready:true } epoch && epoch.ProcessId==pid && clock()-_observedAt is >=0 and <=1000);
     public Func<bool> CaptureGuard(int pid, long? expectedRevision = null)

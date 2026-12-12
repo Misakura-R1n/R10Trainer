@@ -64,6 +64,8 @@ public sealed record TrainerSnapshot(ConnectionState Connection, string Status, 
     string RuntimeMode = "memory", string? Notice = null)
 {
     public GameLoadEpoch? LoadEpoch { get; init; }
+    // Identifies the external data read, which can predate the latest bridge observation.
+    internal long DataRevision { get; init; } = -1;
     public bool HasSameLoadAs(TrainerSnapshot other) =>
         ProcessId == other.ProcessId && LoadEpoch == other.LoadEpoch && IsSimulation == other.IsSimulation;
     public bool CardManagementAvailable { get; init; }

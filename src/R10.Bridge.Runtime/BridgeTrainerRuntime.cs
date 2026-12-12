@@ -68,7 +68,7 @@ public sealed class BridgeTrainerRuntime : ITrainerRuntime, ICardManagementRunti
         try
         {
             if (_closed || Volatile.Read(ref _closeRequests)>0) return OperationResult.Fail("组件连接已关闭或正在关闭。");
-            var state=await _client.GetStateAsync().ConfigureAwait(false);
+            var state=await RefreshAsync().ConfigureAwait(false);
             if (state.Session is null) return OperationResult.Fail("游戏组件会话尚未就绪。");
             BridgeCommand command;
             if (battle is not null)
@@ -111,7 +111,7 @@ public sealed class BridgeTrainerRuntime : ITrainerRuntime, ICardManagementRunti
         {
             if (_closed || Volatile.Read(ref _closeRequests) > 0)
                 throw new BridgeException("closing", "组件连接正在关闭。");
-            var state = await _client.GetStateAsync().ConfigureAwait(false);
+            var state = await ReadCardStateAsync().ConfigureAwait(false);
             if (!MatchesCardAccess(state, expected))
                 throw new BridgeException("card_context_changed", "游戏会话、读档或场景已变化，请刷新卡片列表。");
             if (request.Operation is CardOperation.CatalogPage or CardOperation.OwnershipPage && !state.CardBatchReadAvailable)
@@ -126,7 +126,7 @@ public sealed class BridgeTrainerRuntime : ITrainerRuntime, ICardManagementRunti
 
             try
             {
-                if (!MatchesCardAccess(await _client.GetStateAsync().ConfigureAwait(false), expected))
+                if (!MatchesCardAccess(await ReadCardStateAsync().ConfigureAwait(false), expected))
                     throw new BridgeException("card_context_changed", "游戏会话、读档或场景已变化，请刷新卡片列表。");
                 if (command.Cards is not { } cards || !MatchesCardReply(request, cards))
                     throw new BridgeException("invalid_card_result", "返回的卡片与请求不一致。");
@@ -138,6 +138,11 @@ public sealed class BridgeTrainerRuntime : ITrainerRuntime, ICardManagementRunti
             }
         }
         finally { _gate.Release(); }
+    }
+    private async Task<BridgeState> ReadCardStateAsync()
+    {
+        try { return await RefreshAsync().ConfigureAwait(false); }
+        catch (BridgeException error) { PublishError(error); throw; }
     }
     private static bool MatchesCardReply(CardRequest request, CardReply cards)
     {
@@ -176,10 +181,10 @@ public sealed class BridgeTrainerRuntime : ITrainerRuntime, ICardManagementRunti
         {
             if (_closed) return OperationResult.Fail("连接已关闭。");
             if (Volatile.Read(ref _closeRequests)>0) return OperationResult.Fail("正在确认桥接关闭，请稍后再操作。");
-            var state=await _client.GetStateAsync().ConfigureAwait(false);
+            var state=await RefreshAsync().ConfigureAwait(false);
             if (expectedSession is not null && state.Session != expectedSession)
                 return OperationResult.Fail("游戏会话已变化，请重新确认后操作。");
-            if (_ownedSession is not null && _ownedSession!=state.Session) { _owned.Clear(); _ownedSession=null; previouslyOwned=false; previousSession=null; }
+            if (previousSession != _ownedSession) { previouslyOwned=false; previousSession=null; }
             if (!CanWrite(state, id) || (id==FeatureId.Resources && enabled && !CanWriteData(state))) return OperationResult.Fail("游戏组件尚未就绪，或当前版本不支持此功能。");
             if (id == FeatureId.Resources && enabled && !SupportsMedalReward(state))
                 return OperationResult.Fail("请更新游戏组件后再启用资源全满。");
@@ -210,7 +215,7 @@ public sealed class BridgeTrainerRuntime : ITrainerRuntime, ICardManagementRunti
             {
                 try
                 {
-                    var state=await _client.GetStateAsync().ConfigureAwait(false);
+                    var state=await RefreshAsync().ConfigureAwait(false);
                     if (state.Session==_ownedSession)
                     {
                         var result=CommandResult(await ChangeFeatureAsync(state,id,false).ConfigureAwait(false));
@@ -273,7 +278,9 @@ public sealed class BridgeTrainerRuntime : ITrainerRuntime, ICardManagementRunti
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
     }
-    private async Task RefreshAsync()
+    // Every state read is also a load observation. Publish it even when the command
+    // will be rejected before submission and no post-command refresh will run.
+    private async Task<BridgeState> RefreshAsync()
     {
         var state=await _client.GetStateAsync(_stop.Token).ConfigureAwait(false);
         if (_ownedSession is not null && _ownedSession!=state.Session) { _owned.Clear(); _ownedSession=null; }
@@ -354,6 +361,7 @@ public sealed class BridgeTrainerRuntime : ITrainerRuntime, ICardManagementRunti
                 ItemStarAvailable = state.CardManagementAvailable && state.ItemStarAvailable,
                 CardContext = state.CardManagementAvailable && state.Phase == 1 && state.GameThreadResponsive == true ? state.CardContext : 0
             });
+        return state;
     }
     private static (long? Current, long? Maximum) ReadHp(BridgeState state, FeatureId id) =>
         id == FeatureId.PlayerHp ? (state.PlayerHp, state.PlayerHpMax) : (state.EnemyHp, state.EnemyHpMax);

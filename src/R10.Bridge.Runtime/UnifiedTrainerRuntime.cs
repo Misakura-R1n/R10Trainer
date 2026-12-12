@@ -115,9 +115,12 @@ public sealed class UnifiedTrainerRuntime : ITrainerRuntime, ICardManagementRunt
         return () => memory.SetLockAsync(id, true, contextValid);
     }, bindLoad: enabled);
     public Task<OperationResult> SetToggleAsync(FeatureId id, bool enabled) =>
-        ExecuteAsync(id, true, (runtime, bridge) => runtime is BridgeTrainerRuntime component
-            ? () => component.SetToggleForSessionAsync(id, enabled, bridge.LoadEpoch?.Session)
-            : () => runtime.SetToggleAsync(id, enabled), disableComponent: !enabled);
+        ExecuteAsync(id, true, (runtime, bridge) => runtime switch
+        {
+            BridgeTrainerRuntime component => () => component.SetToggleForSessionAsync(id, enabled, bridge.LoadEpoch?.Session),
+            TrainerRuntime memory => memory.PrepareToggle(id, enabled),
+            _ => () => runtime.SetToggleAsync(id, enabled)
+        }, disableComponent: !enabled);
 
     private static Func<Task<OperationResult>> PrepareValue(ITrainerRuntime runtime, TrainerSnapshot bridge, FeatureId id, decimal value)
     {
@@ -166,6 +169,8 @@ public sealed class UnifiedTrainerRuntime : ITrainerRuntime, ICardManagementRunt
             return OperationResult.Fail("游戏正在读档或组件状态未确认，请等待游戏就绪。");
         bool componentToggle = BridgeTrainerRuntime.ComponentFeatures.ContainsKey(id);
         bool component = componentToggle || BridgeTrainerRuntime.ValueFeatures.ContainsKey(id) || FeatureCatalog.IsBattleHp(id);
+        if (!component && displayed is not null && displayed.Features.GetValueOrDefault(id)?.CanEdit != true)
+            return OperationResult.Fail("请等待游戏数值刷新后再操作。");
         Func<Task<OperationResult>> action;
         try { action = prepare(component ? pair.Bridge : pair.Memory, submittedBridge); }
         catch (Exception error) { return OperationResult.Fail(error.Message); }
@@ -177,7 +182,8 @@ public sealed class UnifiedTrainerRuntime : ITrainerRuntime, ICardManagementRunt
             if (!ReferenceEquals(_pair, pair)) return OperationResult.Fail("所选游戏已变化，请重新操作。");
             var memory = pair.Memory.Current;
             var bridge = pair.Bridge.Current;
-            if (DifferentProcesses(memory, bridge)) return OperationResult.Fail("游戏进程发生变化，请等待重新连接。");
+            if (DifferentProcesses(memory, bridge) || (toggle && !component && submittedPid != memory.ProcessId))
+                return OperationResult.Fail("游戏进程发生变化，请等待重新连接。");
             if (bindLoad && (submittedPid != memory.ProcessId || submittedBridge.LoadEpoch != bridge.LoadEpoch))
                 return OperationResult.Fail("游戏会话或读档状态已变化，请重新确认后应用。");
             if (component)
@@ -296,6 +302,12 @@ public sealed class UnifiedTrainerRuntime : ITrainerRuntime, ICardManagementRunt
                 bool ready = ComponentReady(memory, bridge), mismatch = DifferentProcesses(memory, bridge);
                 bool loadPending = bridge.LoadEpoch is { Ready: false } epoch && epoch.ProcessId == memory.ProcessId;
                 var features = memory.Features.ToDictionary(item => item.Key, item => item.Value);
+                // The bridge can advance BEFORE the worker publishes its next data sample.
+                // Suppress stale numbers at composition, including a ready-to-ready load.
+                if (pair.Memory is TrainerRuntime external && !external.IsCurrentSample(memory, bridge.LoadEpoch))
+                    foreach (var field in FeatureCatalog.All)
+                        if (field.Kind != FeatureKind.Toggle && !ComponentValues.Contains(field.Id))
+                            features[field.Id] = features[field.Id] with { Value = null, CanEdit = false, LockActive = false };
                 var hp = bridge.Features.GetValueOrDefault(FeatureId.Hp) ?? new();
                 features[FeatureId.Hp] = hp with
                 {
