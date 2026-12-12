@@ -10,7 +10,7 @@ public sealed class CardManagementViewModel : ObservableObject
     private readonly ICardManagementRuntime? _runtime;
     private readonly Func<string, string, Task<bool>> _confirm;
     private CardAccess? _access;
-    private bool _active, _busy, _batchReads, _itemStarAvailable;
+    private bool _active, _busy, _batchReads, _itemStarAvailable, _refreshOnReturn;
     private IReadOnlyList<CardEntry> _catalog = [], _rows = [], _cachedCatalog = [];
     private string? _catalogSession;
     private CardEntry? _selected;
@@ -90,10 +90,19 @@ public sealed class CardManagementViewModel : ObservableObject
     {
         if (_active == active) return;
         _active = active;
-        if (!active || !CanBrowse) return;
-        if (_catalog.Count == 0) _ = RefreshAsync();
-        else if (_itemStarAvailable) _ = RunAsync(ReadItemStarAsync);
+        if (!active || !IsConnected) return;
+        if (_busy) { _refreshOnReturn = true; return; }
+        _ = RefreshActivePageAsync();
     }
+
+    // Bulk star edits on the growth page do not change the card context or catalog.
+    private Task RefreshActivePageAsync() => _catalog.Count == 0 ? RefreshAsync() : RunAsync(async access =>
+    {
+        ShowDetails(null);
+        ShowItemStar(null);
+        if (Selected is { } card) await ReadDetailsAsync(access, card);
+        if (_active && _access == access && _itemStarAvailable) await ReadItemStarAsync(access);
+    });
 
     public void Update(TrainerSnapshot snapshot)
     {
@@ -196,11 +205,13 @@ public sealed class CardManagementViewModel : ObservableObject
         return rows;
     }
 
-    private Task InspectAsync(CardEntry card) => RunAsync(async access =>
+    private Task InspectAsync(CardEntry card) => RunAsync(access => ReadDetailsAsync(access, card));
+
+    private async Task ReadDetailsAsync(CardAccess access, CardEntry card)
     {
         var details = await _runtime!.ExecuteCardAsync(access, new(CardOperation.Inspect, card.Index, card.Key));
         if (_access == access && Selected?.Key == card.Key) ShowDetails(details);
-    });
+    }
 
     private Task GrantAsync() => RunAsync(async access =>
     {
@@ -274,8 +285,10 @@ public sealed class CardManagementViewModel : ObservableObject
         finally
         {
             _busy = false;
+            bool refresh = _refreshOnReturn || _access != access;
+            _refreshOnReturn = false;
+            if (refresh && _active && IsConnected) _ = RefreshActivePageAsync();
             UpdateActions();
-            if (_access != access && _active && CanBrowse) _ = RefreshAsync();
         }
     }
 

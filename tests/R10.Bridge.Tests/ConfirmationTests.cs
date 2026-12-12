@@ -138,6 +138,26 @@ static class ConfirmationTests
                 runtime.CardReads.SequenceEqual(new[] { CardOperation.CatalogPage, CardOperation.OwnershipPage, CardOperation.CatalogPage }));
             return Task.CompletedTask;
         });
+        await test("returning after a bulk star edit refreshes the selected role without rereading the catalog", () =>
+        {
+            foreach (bool items in new[] { false, true })
+            {
+                var runtime = new Fixture(new GameLoadEpoch(42, "42:original", 3, true));
+                var vm = new CardManagementViewModel(runtime, (_, _) => Task.FromResult(false));
+                vm.Update(runtime.Current with { ItemStarAvailable = items });
+                vm.SetActive(true);
+                vm.Selected = vm.Rows[0];
+                Check(vm.StarText == "10");
+                vm.SetActive(false);
+                runtime.RoleStar = 80;
+                vm.SetActive(true);
+                Check(vm.Selected == Fixture.Card && vm.StarText == "80" && vm.DetailLabel.Contains("★80"));
+                Check(vm.CanEditItemStar == items && runtime.CardReads.Count == 1);
+                vm.StarText = "10";
+                Check(vm.ApplyStarCommand.CanExecute(null));
+            }
+            return Task.CompletedTask;
+        });
         await test("card star confirmation keeps the selected card key and rejects changed read generations", async () =>
         {
             var epoch = new GameLoadEpoch(42, "42:original", 3, true);
@@ -222,6 +242,7 @@ static class ConfirmationTests
         internal (CardAccess, CardRequest)? CardWrite;
         internal (BattleEditContext, decimal)? BattleWrite;
         internal List<CardOperation> CardReads { get; } = [];
+        internal int RoleStar { get; set; } = 10;
         public Task<CardReply> ExecuteCardAsync(CardAccess expected, CardRequest request)
         {
             if (request.Writes) CardWrite = (expected, request);
@@ -239,7 +260,7 @@ static class ConfirmationTests
             }
             if (request.Index == Item.Index)
                 return Task.FromResult(new CardReply(3, [request.Operation == CardOperation.Grant ? Item with { Flags = 3 } : Item]));
-            return Task.FromResult(new CardReply(3, [Card], request.Writes ? request.Star : 10, 0, 259, 999));
+            return Task.FromResult(new CardReply(3, [Card], request.Writes ? request.Star : RoleStar, 0, 259, 999));
         }
         public event Action<TrainerSnapshot>? SnapshotChanged { add { } remove { } }
         public int ConditionalWrites, UnconditionalWrites;
