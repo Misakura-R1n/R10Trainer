@@ -261,17 +261,42 @@ public sealed class BridgeInstaller
         // Latin-1 is a reversible byte mapping for the original text and line endings.
         var text=Encoding.Latin1.GetString(raw);
         GameStartConfiguration.ValidateCodeName(text);
-        var matches=Regex.Matches(text,@"(?m)^([ \t]*LoadDLL[ \t]*=[ \t]*\{)(\r?\n)");
-        if (matches.Count!=1 || !Regex.IsMatch(text,@"(?m)^[ \t]*GameName[ \t]*=[ \t]*""[^""\r\n]+""")) throw new IOException("启动配置格式不受支持，未修改文件。");
-        var match=matches[0]; int insertion=match.Index+match.Groups[1].Length;
-        int blockEnd=text.IndexOf('}',match.Index+match.Length);
-        if (blockEnd<0) throw new IOException("启动配置的 LoadDLL 区块未结束，未修改文件。");
-        var declarations=Regex.Replace(text[(match.Index+match.Length)..blockEnd],@"(?m);[^\r\n]*","");
-        if (Regex.IsMatch(declarations,""""(?:[^"\r\n]*[\\/])?R10Bridge\.dll"""",RegexOptions.IgnoreCase))
-            throw new IOException("启动配置中已有 游戏组件声明，无法确认来源。");
-        return Encoding.Latin1.GetBytes(text.Insert(insertion,match.Groups[2].Value+"    \"R10Bridge.dll\","));
+        if (!Regex.IsMatch(text,@"(?m)^[ \t]*GameName[ \t]*=[ \t]*""[^""\r\n]+"""))
+            throw new IOException("启动配置格式不受支持，未修改文件。");
+        var (insertion, declarations) = ReadLoadDllBlock(text);
+        if (declarations.Count != 0)
+            throw new IOException("启动配置中已有游戏组件声明，无法确认来源。");
+        string prefix = text.AsSpan(insertion).StartsWith("\r\n") ? "\r\n    " :
+            text.AsSpan(insertion).StartsWith("\n") ? "\n    " : " ";
+        return Encoding.Latin1.GetBytes(text.Insert(insertion, prefix + "\"R10Bridge.dll\","));
     }
-    private static bool HasBridgeDeclaration(byte[] raw) => Regex.IsMatch(Encoding.Latin1.GetString(raw),"""(?m)^[ \t]*"R10Bridge\.dll"[ \t]*,?[ \t]*\r?$""",RegexOptions.IgnoreCase);
+
+    private static bool HasBridgeDeclaration(byte[] raw)
+    {
+        var (_, declarations) = ReadLoadDllBlock(Encoding.Latin1.GetString(raw));
+        if (declarations.Count != 1) return false;
+        string name = declarations[0].Replace('/', '\\');
+        return name.Equals("R10Bridge.dll", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals(@".\R10Bridge.dll", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static (int Insertion, List<string> BridgeNames) ReadLoadDllBlock(string text)
+    {
+        var headers = Regex.Matches(text, @"(?m)^[ \t]*LoadDLL[ \t]*=[ \t]*\{");
+        if (headers.Count != 1) throw new IOException("启动配置需要唯一的 LoadDLL 区块。");
+        int insertion = headers[0].Index + headers[0].Length;
+        var declarations = new List<string>();
+        // Consume complete strings and comments before interpreting a closing brace.
+        var tokens = new Regex("""\G(?:[\s,]+|;[^\r\n]*|"(?<name>[^"\r\n]+)"|(?<end>\}))""");
+        foreach (Match token in tokens.Matches(text, insertion))
+        {
+            if (token.Groups["end"].Success) return (insertion, declarations);
+            string name = token.Groups["name"].Value;
+            if (Path.GetFileName(name).Equals("R10Bridge.dll", StringComparison.OrdinalIgnoreCase))
+                declarations.Add(name);
+        }
+        throw new IOException("启动配置的 LoadDLL 区块无效或未结束，未修改文件。");
+    }
     private static string ValidateDirectory(string directory)
     {
         if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathFullyQualified(directory)) throw new ArgumentException("请选择游戏所在的完整目录。");

@@ -207,6 +207,45 @@ await Test("existing DLL declaration in mixed list is rejected",async()=>
     File.WriteAllBytes(f.File("AliceStart.ini"),Encoding.Latin1.GetBytes(Encoding.Latin1.GetString(f.Ini).Replace("\"PCInfo.dll\",","\"PCInfo.dll\", \"R10Bridge.dll\",")));
     await Reject(()=>f.Installer().InstallAsync(f.Game)); Check(!File.Exists(f.File("R10Bridge.dll")),"preexisting declaration allowed mutation");
 });
+await Test("LoadDLL comments and similar names cannot hide or impersonate the bridge", async () =>
+{
+    using var f = new Fixture();
+    var installer = f.Installer();
+    string original = Encoding.Latin1.GetString(f.Ini);
+    string commented = original.Replace("\"PCInfo.dll\",", "\"PCInfo.dll\", ; }\r\n    \"other/R10Bridge.dll\",");
+    File.WriteAllText(f.File("AliceStart.ini"), commented, Encoding.Latin1);
+    await Reject(() => installer.InstallAsync(f.Game));
+    Check(!File.Exists(f.File("R10Bridge.dll")), "comment ended the block early");
+
+    string valid = original.Replace("\"PCInfo.dll\",", "\"MyR10Bridge.dll\", \"a;}b.dll\", ; \"R10Bridge.dll\"");
+    File.WriteAllText(f.File("AliceStart.ini"), valid, Encoding.Latin1);
+    Check((await installer.InstallAsync(f.Game)).IsInstalled, "similar DLL or comment blocked installation");
+    await installer.RestoreAsync(f.Game);
+    Check(File.ReadAllText(f.File("AliceStart.ini"), Encoding.Latin1) == valid, "custom declarations changed");
+});
+await Test("prepared component must load the local DLL inside the LoadDLL block", async () =>
+{
+    using var f = new Fixture();
+    var installer = f.Installer();
+    await installer.InstallAsync(f.Game);
+    Directory.Move(f.Journal, f.Journal + ".outside");
+    string original = Encoding.Latin1.GetString(f.Ini);
+    foreach (string entry in new[] { "\"R10Bridge.dll\"", "\".\\r10bridge.DLL\"" })
+    {
+        string mixed = original.Replace("\"PCInfo.dll\",", $"\"PCInfo.dll\", {entry}, ; shared line");
+        File.WriteAllText(f.File("AliceStart.ini"), mixed, Encoding.Latin1);
+        Check((await installer.InspectAsync(f.Game)).IsInstalled, "missed local DLL in a mixed list");
+    }
+    foreach (string invalid in new[] {
+        original + "Other = {\r\n\"R10Bridge.dll\",\r\n}\r\n",
+        original.Replace("\"PCInfo.dll\",", "\"other/R10Bridge.dll\","),
+        original.Replace("\"PCInfo.dll\",", "\"R10Bridge.dll\", \"R10Bridge.dll\",")
+    })
+    {
+        File.WriteAllText(f.File("AliceStart.ini"), invalid, Encoding.Latin1);
+        Check(!(await installer.InspectAsync(f.Game)).IsInstalled, "accepted a nonlocal or ambiguous DLL");
+    }
+});
 await Test("recognizes prepared matching component without claiming restoration",async()=>
 {
     using var f=new Fixture(); await f.Installer().InstallAsync(f.Game); Directory.Move(f.Journal,f.Journal+".outside");
@@ -256,6 +295,8 @@ foreach (string sourceAin in sourceAins)
         string sourceDir=Path.GetDirectoryName(sourceAin)!;
         string primaryDir=Path.GetDirectoryName(sourceAins[0])!;
         string engineDir=File.Exists(Path.Combine(sourceDir,"Rance10.exe")) ? sourceDir : primaryDir;
+        if (!File.Exists(Path.Combine(engineDir, "Rance10.exe")))
+            engineDir = Path.GetFullPath(Path.Combine(sourceDir, "..", "bugfix"));
         var sourceFiles=new Dictionary<string,string>
         {
             ["Rance10.exe"]=Path.Combine(engineDir,"Rance10.exe"),
@@ -271,7 +312,7 @@ foreach (string sourceAin in sourceAins)
         if (version.Id=="japanese-original")
         {
             string chineseExe=Path.Combine(primaryDir,"Rance10.exe");
-            if (AinPatch.Hash(File.ReadAllBytes(chineseExe))==GameVersions.BugFix.ExeSha256)
+            if (File.Exists(chineseExe) && AinPatch.Hash(File.ReadAllBytes(chineseExe))==GameVersions.BugFix.ExeSha256)
             {
                 File.Copy(chineseExe,f.File("Rance10.exe"),true);
                 Check((await installer.InspectAsync(f.Game)).State==BridgeInstallState.Unsupported,"crossed EXE/AIN pair recognized");
